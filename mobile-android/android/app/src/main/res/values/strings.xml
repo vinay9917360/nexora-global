@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">NexOra</string>
+    <string name="title_activity_main">NexOra</string>
+    <string name="package_name">app.nexora.global</string>
+    <string name="custom_url_scheme">app.nexora.global</string>
+</resources>

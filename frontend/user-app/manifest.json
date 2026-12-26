@@ -1,0 +1,37 @@
+{
+  "name": "NexOra Global — Stream, Create & Live",
+  "short_name": "NexOra",
+  "description": "100% original worldwide OTT cinema, multi-cam live sports, vertical Shorts, creator studio, social feed, and live shows.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#07060b",
+  "theme_color": "#ff2a85",
+  "categories": ["entertainment", "video", "social", "sports"],
+  "icons": [
+    {
+      "src": "assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Shorts & Reels", "url": "./#shorts" },
+    { "name": "Live Sports", "url": "./#sports" },
+    { "name": "NexStudio Upload", "url": "./#studio" },
+    { "name": "Live Shows", "url": "./#shows" }
+  ]
+}

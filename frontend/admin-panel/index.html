@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexOra Admin &amp; Super Admin Control Center</title>
+  <meta name="robots" content="noindex,nofollow" />
+  <style>
+    :root { --bg:#07060d; --panel:#12101e; --border:rgba(255,255,255,0.1); --text:#f6f5fb; --muted:#9f9bb5; --mag:#ff2a85; --org:#ff5722; --grn:#22c55e; --red:#ef4444; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; min-height:100vh; }
+    .login-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:radial-gradient(circle at 50% 20%, rgba(255,42,133,0.18), #07060d 62%); }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:18px; padding:24px; }
+    .login-card { width:min(420px,100%); }
+    h1,h2,h3 { font-weight:800; letter-spacing:-0.02em; }
+    .muted { color:var(--muted); font-size:0.84rem; }
+    input,select,textarea { width:100%; padding:10px 12px; border-radius:10px; background:rgba(255,255,255,0.06); border:1px solid var(--border); color:#fff; font:inherit; margin-top:5px; }
+    label { font-size:0.78rem; color:var(--muted); display:block; margin-top:12px; font-weight:600; }
+    button { cursor:pointer; font:inherit; font-weight:700; border:none; border-radius:10px; padding:9px 14px; }
+    .btn-primary { background:linear-gradient(135deg,var(--mag),var(--org)); color:#fff; }
+    .btn-ghost { background:rgba(255,255,255,0.08); color:#fff; border:1px solid var(--border); }
+    .btn-danger { background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.45); }
+    .btn-ok { background:rgba(34,197,94,0.18); color:#86efac; border:1px solid rgba(34,197,94,0.45); }
+    .btn-sm { padding:5px 10px; font-size:0.76rem; }
+    .layout { display:grid; grid-template-columns:230px 1fr; min-height:100vh; }
+    .sidebar { background:#0c0a16; border-right:1px solid var(--border); padding:18px 14px; display:flex; flex-direction:column; gap:6px; }
+    .s-btn { text-align:left; background:transparent; color:var(--muted); padding:9px 12px; border-radius:10px; font-size:0.86rem; }
+    .s-btn:hover,.s-btn.active { background:rgba(255,42,133,0.16); color:#fff; }
+    .content { padding:22px; overflow-x:auto; }
+    .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin:16px 0 22px; }
+    .kpi { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:15px; }
+    .kpi b { font-size:1.5rem; color:#ff8fb9; display:block; }
+    table { width:100%; border-collapse:collapse; font-size:0.84rem; margin-top:10px; }
+    th,td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:middle; }
+    th { color:var(--muted); font-size:0.76rem; text-transform:uppercase; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700; background:rgba(255,255,255,0.1); }
+    .hidden { display:none !important; }
+    .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
+    #toast { position:fixed; bottom:20px; right:20px; background:#1c1730; border:1px solid var(--mag); padding:10px 16px; border-radius:10px; font-size:0.84rem; z-index:999; }
+    @media(max-width:860px){ .layout{ grid-template-columns:1fr; } .sidebar{ flex-direction:row; overflow-x:auto; border-right:none; border-bottom:1px solid var(--border); } }
+  </style>
+</head>
+<body>
+  <div id="loginView" class="login-wrap">
+    <form id="adminLoginForm" class="card login-card">
+      <h2 style="background:linear-gradient(135deg,#ff2a85,#ff5722);-webkit-background-clip:text;color:transparent;margin-bottom:4px">NexOra Control Center</h2>
+      <p class="muted" style="margin-bottom:14px">Private Admin &amp; Super Admin RBAC Console. Public visitors do not have access to this route.</p>
+      <label>Admin / Staff Email</label>
+      <input name="email" type="email" required placeholder="founder@yourdomain.com" />
+      <label>Password</label>
+      <input name="password" type="password" required placeholder="••••••••" />
+      <label>Authenticator MFA Code (if enabled)</label>
+      <input name="mfaCode" type="text" inputmode="numeric" maxlength="6" placeholder="Optional 6-digit code" />
+      <button class="btn-primary" type="submit" style="width:100%;margin-top:16px">Sign In Securely</button>
+      <p id="loginErr" style="color:#fca5a5;font-size:0.82rem;margin-top:10px"></p>
+      <p class="muted" style="font-size:0.75rem;margin-top:12px">Provision your initial Super Admin strictly via <code>SUPER_ADMIN_EMAIL</code> and <code>SUPER_ADMIN_PASSWORD</code> environment variables.</p>
+    </form>
+  </div>
+
+  <div id="dashView" class="layout hidden">
+    <aside class="sidebar">
+      <strong style="padding:4px 10px 12px;font-size:1.1rem;color:#ff8fb9">NexOra Admin</strong>
+      <button class="s-btn active" data-sec="overview">Overview KPIs</button>
+      <button class="s-btn" data-sec="content">Content CMS</button>
+      <button class="s-btn" data-sec="users">Users &amp; Roles</button>
+      <button class="s-btn" data-sec="reports">Moderation Queue</button>
+      <button class="s-btn" data-sec="live">Live Kill-Switch</button>
+      <button class="s-btn" data-sec="finance">Coupons &amp; Finance</button>
+      <button class="s-btn" data-sec="ads">Ad Campaigns</button>
+      <button class="s-btn" data-sec="support">Support Tickets</button>
+      <button class="s-btn" data-sec="flags">Flags &amp; Broadcast</button>
+      <button class="s-btn hidden" id="superNavBtn" data-sec="super">👑 Super Admin RBAC</button>
+      <button class="btn-ghost btn-sm" id="signOutBtn" style="margin-top:auto">Sign Out</button>
+    </aside>
+    <main class="content" id="panelBody"></main>
+  </div>
+  <div id="toast" class="hidden"></div>
+
+  <script>
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let token = sessionStorage.getItem('nexora_admin_token') || '';
+    let me = null;
+    let sec = 'overview';
+
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.classList.remove('hidden');
+      setTimeout(() => t.classList.add('hidden'), 3000);
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        ...opts,
+        headers: { 'Content-Type':'application/json', Authorization:`Bearer ${token}`, ...(opts.headers||{}) }
+      });
+      if (res.headers.get('content-type')?.includes('text/csv')) return await res.text();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadSection() {
+      const body = document.getElementById('panelBody');
+      try {
+        if (sec === 'overview') {
+          const { kpis, systemHealth } = await api('/api/admin/overview');
+          body.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+              <div><h2>Dashboard Overview</h2><p class="muted">Role: ${esc(me.role)} · DB: ${esc(systemHealth.dbMode)} · Status: ${esc(systemHealth.status)}</p></div>
+              <button class="btn-ghost btn-sm" id="exportCsvBtn">Export Analytics CSV</button>
+            </div>
+            <div class="kpis">
+              <div class="kpi"><b>${kpis.totalUsers}</b><span class="muted">Total Users</span></div>
+              <div class="kpi"><b>${kpis.publishedContent}</b><span class="muted">Published Titles</span></div>
+              <div class="kpi"><b>${kpis.pendingApprovals}</b><span class="muted">Pending Approvals</span></div>
+              <div class="kpi"><b>${kpis.openReports}</b><span class="muted">Open Reports</span></div>
+              <div class="kpi"><b>${kpis.openTickets}</b><span class="muted">Support Tickets</span></div>
+              <div class="kpi"><b>${kpis.activeLiveStreams}</b><span class="muted">Active Live Streams</span></div>
+              <div class="kpi"><b>₹${kpis.totalRevenue.toFixed(0)}</b><span class="muted">Total Revenue</span></div>
+            </div>
+          `;
+        } else if (sec === 'content') {
+          const { items } = await api('/api/admin/content');
+          body.innerHTML = `<h2>Content CMS &amp; Approval Queue</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>Title</th><th>Type</th><th>Creator</th><th>Status</th><th>Views</th><th>Actions</th></tr></thead><tbody>
+            ${items.map(i => `<tr><td><strong>${esc(i.title)}</strong></td><td>${esc(i.type)}</td><td>${esc(i.creatorName)}</td><td><span class="pill">${esc(i.status)}</span></td><td>${i.viewsCount}</td><td style="display:flex;gap:5px;flex-wrap:wrap">
+              <button class="btn-ok btn-sm" data-cstatus="${esc(i.id)}" data-val="published">Approve</button>
+              <button class="btn-ghost btn-sm" data-cstatus="${esc(i.id)}" data-val="rejected">Reject</button>
+              <button class="btn-danger btn-sm" data-cdel="${esc(i.id)}">Delete</button>
+            </td></tr>`).join('')}
+          </tbody></table></div>`;
+        } else if (sec === 'users') {
+          const { users } = await api('/api/admin/users');
+          body.innerHTML = `<h2>User Management</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Verified</th><th>Actions</th></tr></thead><tbody>
+            ${users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td><span class="pill">${esc(u.status)}</span></td><td>${u.isVerified?'✓':'—'}</td><td style="display:flex;gap:5px">
+              <button class="btn-ok btn-sm" data-uver="${esc(u.id)}">Verify</button>
+              <button class="btn-danger btn-sm" data-ususp="${esc(u.id)}" data-val="${u.status==='suspended'?'active':'suspended'}">${u.status==='suspended'?'Activate':'Suspend'}</button>
+            </td></tr>`).join('')}
+          </tbody></table></div>`;
+        } else if (sec === 'reports') {
+          const { reports } = await api('/api/admin/reports');
+          body.innerHTML = `<h2>Moderation &amp; Anti-Piracy Reports</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>Reason</th><th>Target</th><th>Details</th><th>Status</th><th>Action</th></tr></thead><tbody>
+            ${reports.map(r => `<tr><td>${esc(r.reason)}</td><td>${esc(r.target_type)}:${esc(r.target_id)}</td><td>${esc(r.details)}</td><td><span class="pill">${esc(r.status)}</span></td><td><button class="btn-ok btn-sm" data-rres="${esc(r.id)}">Resolve</button></td></tr>`).join('')}
+          </tbody></table></div>`;
+        } else if (sec === 'live') {
+          const { streams } = await api('/api/live');
+          body.innerHTML = `<h2>Active Live Streams &amp; Kill-Switch</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>Title</th><th>Host</th><th>Viewers</th><th>Status</th><th>Control</th></tr></thead><tbody>
+            ${streams.map(s => `<tr><td>${esc(s.title)}</td><td>${esc(s.host_name)}</td><td>${s.viewers_count}</td><td>${esc(s.status)}</td><td><button class="btn-danger btn-sm" data-kill="${esc(s.id)}">Kill Stream</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No active streams right now.</td></tr>'}
+          </tbody></table></div>`;
+        } else if (sec === 'finance') {
+          const [{ coupons }, { transactions }] = await Promise.all([api('/api/admin/coupons'), api('/api/admin/transactions')]);
+          body.innerHTML = `<h2>Coupons &amp; Transactions</h2><div class="grid-2" style="margin-top:14px">
+            <form id="couponForm" class="card"><h3>Create Promo Coupon</h3><label>Code</label><input name="code" required placeholder="DIWALI40"/><label>Discount %</label><input name="discountPercent" type="number" min="1" max="100" value="25"/><button class="btn-primary btn-sm" style="margin-top:12px">Create Coupon</button>
+              <table style="margin-top:14px"><tbody>${coupons.map(c=>`<tr><td><strong>${esc(c.code)}</strong></td><td>${c.discount_percent}% off</td><td>${c.used_count}/${c.max_uses}</td></tr>`).join('')}</tbody></table>
+            </form>
+            <div class="card"><h3>Recent Transactions</h3><table><thead><tr><th>Invoice</th><th>Kind</th><th>Amount</th></tr></thead><tbody>${transactions.map(t=>`<tr><td>${esc(t.invoice_number)}</td><td>${esc(t.kind)}</td><td>${esc(t.currency)} ${t.amount}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">No transactions yet.</td></tr>'}</tbody></table></div>
+          </div>`;
+        } else if (sec === 'ads') {
+          const { ads } = await api('/api/admin/ads');
+          body.innerHTML = `<h2>Ad Campaigns</h2><div class="grid-2" style="margin-top:14px">
+            <form id="adForm" class="card"><h3>New Campaign</h3><label>Title</label><input name="title" required/><label>Advertiser</label><input name="advertiser" required/><label>Budget (INR)</label><input name="budgetInr" type="number" value="10000"/><button class="btn-primary btn-sm" style="margin-top:12px">Launch Ad</button></form>
+            <div class="card"><h3>Active Ads</h3><table><tbody>${ads.map(a=>`<tr><td>${esc(a.title)}</td><td>${esc(a.advertiser)}</td><td>${a.impressions} imp</td></tr>`).join('')}</tbody></table></div>
+          </div>`;
+        } else if (sec === 'support') {
+          const { tickets } = await api('/api/admin/tickets');
+          body.innerHTML = `<h2>Customer Support Tickets</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>User</th><th>Subject</th><th>Priority</th><th>Status</th><th>Action</th></tr></thead><tbody>
+            ${tickets.map(t=>`<tr><td>${esc(t.user_name)}</td><td>${esc(t.subject)}<div class="muted">${esc(t.message)}</div></td><td>${esc(t.priority)}</td><td>${esc(t.status)}</td><td><button class="btn-ok btn-sm" data-tres="${esc(t.id)}">Mark Resolved</button></td></tr>`).join('')}
+          </tbody></table></div>`;
+        } else if (sec === 'flags') {
+          const { flags } = await api('/api/admin/feature-flags');
+          body.innerHTML = `<h2>Feature Flags &amp; Broadcasts</h2><div class="grid-2" style="margin-top:14px">
+            <div class="card"><h3>Feature Flags</h3>${flags.map(f=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><div><strong>${esc(f.label)}</strong><div class="muted">${esc(f.key)}</div></div><button class="${f.enabled?'btn-ok':'btn-ghost'} btn-sm" data-flag="${esc(f.key)}" data-val="${!f.enabled}">${f.enabled?'ON':'OFF'}</button></div>`).join('')}</div>
+            <form id="broadcastForm" class="card"><h3>Send Global Push / In-App Notification</h3><label>Title</label><input name="title" required/><label>Message</label><textarea name="message" rows="3" required></textarea><button class="btn-primary btn-sm" style="margin-top:12px">Broadcast Now</button></form>
+          </div>`;
+        } else if (sec === 'super') {
+          const [{ staff }, { logs }, { tasks }] = await Promise.all([api('/api/super-admin/staff'), api('/api/super-admin/audit-logs'), api('/api/super-admin/tasks')]);
+          body.innerHTML = `<h2>👑 Super Admin RBAC, Tasks &amp; Immutable Audit Logs</h2>
+            <div class="grid-2" style="margin-top:14px">
+              <form id="staffForm" class="card"><h3>Add Staff / Admin Member</h3><label>Name</label><input name="name" required/><label>Email</label><input name="email" type="email" required/><label>Role</label><select name="role"><option value="moderator">Moderator</option><option value="support">Support Agent</option><option value="admin">Admin</option></select><label>Password (min 10 chars)</label><input name="password" type="password" minlength="10" required/><button class="btn-primary btn-sm" style="margin-top:12px">Provision Staff</button></form>
+              <div class="card"><h3>Staff Directory</h3><table><tbody>${staff.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.email)}</td><td><span class="pill">${esc(s.role)}</span></td></tr>`).join('')}</tbody></table></div>
+            </div>
+            <div class="card" style="margin-top:16px"><h3>Immutable Audit Logs</h3><table><thead><tr><th>Actor</th><th>Action</th><th>Target</th><th>Time</th></tr></thead><tbody>${logs.map(l=>`<tr><td>${esc(l.actor_name)} (${esc(l.actor_role)})</td><td>${esc(l.action)}</td><td>${esc(l.target_type)}:${esc(l.target_id)}</td><td class="muted">${esc(l.created_at)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No audit events recorded yet.</td></tr>'}</tbody></table></div>
+            <div class="card" style="margin-top:16px"><h3>Internal Team Tasks (${tasks.length})</h3>${tasks.map(t=>`<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${esc(t.title)}</strong> — <span class="muted">${esc(t.department)} · ${esc(t.assignee_name)}</span></div>`).join('')}</div>`;
+        }
+      } catch (err) {
+        body.innerHTML = `<div class="card"><p style="color:#fca5a5">${esc(err.message)}</p></div>`;
+      }
+    }
+
+    document.getElementById('adminLoginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const res = await fetch('/api/auth/login', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ email:fd.get('email'), password:fd.get('password'), mfaCode:fd.get('mfaCode') })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Login failed');
+        if (data.mfaRequired) throw new Error('MFA required — enter your 6-digit authenticator code above.');
+        if (!['support','moderator','admin','super_admin'].includes(data.user.role)) {
+          throw new Error('This account does not have Admin panel privileges.');
+        }
+        token = data.token; me = data.user;
+        sessionStorage.setItem('nexora_admin_token', token);
+        document.getElementById('loginView').classList.add('hidden');
+        document.getElementById('dashView').classList.remove('hidden');
+        if (me.role === 'super_admin') document.getElementById('superNavBtn').classList.remove('hidden');
+        loadSection();
+      } catch (err) {
+        document.getElementById('loginErr').textContent = err.message;
+      }
+    });
+
+    document.addEventListener('click', async (e) => {
+      const sbtn = e.target.closest('[data-sec]');
+      if (sbtn) { sec = sbtn.dataset.sec; document.querySelectorAll('.s-btn').forEach(b=>b.classList.toggle('active', b===sbtn)); loadSection(); return; }
+      try {
+        if (e.target.dataset.cstatus) { await api(`/api/admin/content/${e.target.dataset.cstatus}`, { method:'PATCH', body:JSON.stringify({ status:e.target.dataset.val }) }); toast('Content updated'); loadSection(); }
+        else if (e.target.dataset.cdel) { await api(`/api/admin/content/${e.target.dataset.cdel}`, { method:'DELETE' }); toast('Deleted'); loadSection(); }
+        else if (e.target.dataset.uver) { await api(`/api/admin/users/${e.target.dataset.uver}`, { method:'PATCH', body:JSON.stringify({ isVerified:true }) }); toast('User verified'); loadSection(); }
+        else if (e.target.dataset.ususp) { await api(`/api/admin/users/${e.target.dataset.ususp}`, { method:'PATCH', body:JSON.stringify({ status:e.target.dataset.val }) }); toast('User status updated'); loadSection(); }
+        else if (e.target.dataset.rres) { await api(`/api/admin/reports/${e.target.dataset.rres}`, { method:'PATCH', body:JSON.stringify({ status:'resolved' }) }); toast('Report resolved'); loadSection(); }
+        else if (e.target.dataset.kill) { await api(`/api/admin/live/${e.target.dataset.kill}/kill`, { method:'POST', body:JSON.stringify({ reason:'Stopped by Admin' }) }); toast('Live stream killed'); loadSection(); }
+        else if (e.target.dataset.tres) { await api(`/api/admin/tickets/${e.target.dataset.tres}`, { method:'PATCH', body:JSON.stringify({ status:'resolved', agentReply:'Resolved by support team.' }) }); toast('Ticket resolved'); loadSection(); }
+        else if (e.target.dataset.flag) { await api(`/api/admin/feature-flags/${e.target.dataset.flag}`, { method:'PATCH', body:JSON.stringify({ enabled:e.target.dataset.val==='true' }) }); toast('Feature flag updated'); loadSection(); }
+        else if (e.target.id === 'exportCsvBtn') {
+          const csv = await api('/api/admin/analytics/export');
+          const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type:'text/csv' })); a.download = 'nexora-analytics.csv'; a.click();
+        } else if (e.target.id === 'signOutBtn') {
+          sessionStorage.removeItem('nexora_admin_token'); location.reload();
+        }
+      } catch (err) { toast(err.message); }
+    });
+
+    document.addEventListener('submit', async (e) => {
+      if (e.target.id === 'adminLoginForm') return;
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        if (e.target.id === 'couponForm') { await api('/api/admin/coupons', { method:'POST', body:JSON.stringify({ code:fd.get('code'), discountPercent:Number(fd.get('discountPercent')) }) }); toast('Coupon created'); loadSection(); }
+        else if (e.target.id === 'adForm') { await api('/api/admin/ads', { method:'POST', body:JSON.stringify({ title:fd.get('title'), advertiser:fd.get('advertiser'), budgetInr:Number(fd.get('budgetInr')) }) }); toast('Ad launched'); loadSection(); }
+        else if (e.target.id === 'broadcastForm') { await api('/api/admin/notifications/broadcast', { method:'POST', body:JSON.stringify({ title:fd.get('title'), message:fd.get('message') }) }); toast('Notification broadcast sent'); e.target.reset(); }
+        else if (e.target.id === 'staffForm') { await api('/api/super-admin/staff', { method:'POST', body:JSON.stringify(Object.fromEntries(fd)) }); toast('Staff account provisioned'); loadSection(); }
+      } catch (err) { toast(err.message); }
+    });
+
+    if (token) {
+      api('/api/auth/me').then(d => {
+        if (['support','moderator','admin','super_admin'].includes(d.user?.role)) {
+          me = d.user;
+          document.getElementById('loginView').classList.add('hidden');
+          document.getElementById('dashView').classList.remove('hidden');
+          if (me.role === 'super_admin') document.getElementById('superNavBtn').classList.remove('hidden');
+          loadSection();
+        }
+      }).catch(() => {});
+    }
+  </script>
+</body>
+</html>

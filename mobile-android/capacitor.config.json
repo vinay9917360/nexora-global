@@ -1,0 +1,17 @@
+{
+  "appId": "app.nexora.global",
+  "appName": "NexOra",
+  "webDir": "../frontend/user-app",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#07060b",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#07060b",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}
