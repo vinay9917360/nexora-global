@@ -1,6 +1,6 @@
 window.NEXORA_SEED = {
   brand: 'NexOra Global',
-  apkUrl: 'https://github.com/vinay9917360/nexora-global/releases/latest',
+  apkUrl: 'https://github.com/vinay9917360/nexora-global/raw/downloads/NexOra-Global-v1.0.0.apk',
   announcement: 'Welcome to NexOra Global v1.0 — 100% original cinema, multi-cam live sports, vertical Reels & live shows. Use code NEXORA50 for 50% off VIP!',
   categories: [
     { slug: 'all', name: 'All' },

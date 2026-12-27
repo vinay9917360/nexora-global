@@ -486,7 +486,7 @@ export async function seedDatabase() {
     ['maintenance_mode', 'false'],
     ['min_app_version', '1.0.0'],
     ['primary_currency', 'INR'],
-    ['apk_download_url', 'https://github.com/vinay9917360/nexora-global/releases/latest'],
+    ['apk_download_url', 'https://github.com/vinay9917360/nexora-global/raw/downloads/NexOra-Global-v1.0.0.apk'],
     ['announcement', 'Welcome to NexOra Global v1.0 — 100% original cinema, multi-cam sports, vertical Reels & live shows!'],
   ];
   for (const [k, v] of settings) {
