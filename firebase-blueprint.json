@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "Public Creator Profile",
+      "description": "Strictly PII-free public profile shown on creator channels and community feeds.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "handle": { "type": "string", "maxLength": 50, "pattern": "^[a-z0-9_]{3,50}$" },
+        "photoURL": { "type": "string", "maxLength": 2048, "pattern": "^https://" },
+        "role": { "type": "string", "enum": ["creator"] },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "displayName", "handle", "role", "createdAt"]
+    },
+    "UserPrivate": {
+      "title": "Private User Account & Synced State",
+      "description": "Owner-only verified PII and strictly bounded JSON state string (no unvalidated arrays) synced across reinstalls.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 320 },
+        "phone": { "type": "string", "maxLength": 25 },
+        "syncedStateJson": { "type": "string", "maxLength": 32768 },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "ContentItem": {
+      "title": "Community Creator Content Item",
+      "description": "Creator-published videos, Shorts, and films stored permanently in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "type": { "type": "string", "enum": ["video", "short", "movie", "cartoon"] },
+        "categorySlug": { "type": "string", "maxLength": 40, "pattern": "^[a-z0-9-]+$" },
+        "contentOrigin": { "type": "string", "enum": ["community"] },
+        "thumbnailDataUrl": { "type": "string", "maxLength": 350000 },
+        "mediaUrl": { "type": "string", "maxLength": 2048, "pattern": "^https://" },
+        "durationLabel": { "type": "string", "maxLength": 20 },
+        "language": { "type": "string", "maxLength": 40 },
+        "ageRating": { "type": "string", "maxLength": 20 },
+        "isKidsSafe": { "type": "boolean" },
+        "nexguardDeclared": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["id", "ownerId", "creatorName", "title", "type", "categorySlug", "contentOrigin", "isKidsSafe", "nexguardDeclared", "isPublic", "createdAt"]
+    },
+    "SocialPost": {
+      "title": "Community Social Post",
+      "description": "Community feed post with max 5 validated hashtags and optional compressed JPEG photo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorHandle": { "type": "string", "maxLength": 50, "pattern": "^[a-z0-9_]{3,50}$" },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "hashtags": { "type": "array", "maxItems": 5 },
+        "mediaDataUrl": { "type": "string", "maxLength": 350000 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["id", "ownerId", "authorName", "authorHandle", "caption", "hashtags", "isPublic", "createdAt"]
+    },
+    "Comment": {
+      "title": "Video Comment",
+      "description": "Comment on an official catalog or community content item with parent visibility enforced.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "contentId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "parentIsPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["id", "contentId", "ownerId", "authorName", "body", "parentIsPublic", "createdAt"]
+    },
+    "MonetizationApplication": {
+      "title": "Partner Program Application",
+      "description": "Creator monetization KYC application (last 4 of PAN only; admin approves server-side).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "tier": { "type": "string", "enum": ["tier1", "tier2"] },
+        "kycName": { "type": "string", "maxLength": 120 },
+        "kycPanLast4": { "type": "string", "maxLength": 4, "pattern": "^[A-Za-z0-9]{4}$" },
+        "payoutMethod": { "type": "string", "enum": ["upi", "bank", "paypal"] },
+        "payoutDestination": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending"] },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "tier", "kycName", "kycPanLast4", "payoutMethod", "payoutDestination", "status", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "Support Ticket",
+      "description": "Private user support ticket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 160 },
+        "priority": { "type": "string", "enum": ["normal", "high", "urgent"] },
+        "message": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open"] },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["id", "ownerId", "subject", "priority", "message", "status", "createdAt"]
+    },
+    "ContentReport": {
+      "title": "Copyright or Abuse Report",
+      "description": "User-submitted copyright claim or abuse report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["content", "post", "comment", "user"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "enum": ["copyright", "abuse", "spam"] },
+        "details": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open"] },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["id", "reporterId", "targetType", "targetId", "reason", "details", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users_public/{uid}": { "schema": "UserPublic", "description": "Public PII-free creator profiles" },
+    "/users_private/{uid}": { "schema": "UserPrivate", "description": "Owner-only verified PII and bounded synced state" },
+    "/contents/{contentId}": { "schema": "ContentItem", "description": "Persistent creator uploads" },
+    "/social_posts/{postId}": { "schema": "SocialPost", "description": "Persistent community social posts" },
+    "/comments/{commentId}": { "schema": "Comment", "description": "Comments with parent visibility enforcement" },
+    "/monetization_applications/{uid}": { "schema": "MonetizationApplication", "description": "Creator Partner Program KYC applications" },
+    "/support_tickets/{ticketId}": { "schema": "SupportTicket", "description": "Private user support tickets" },
+    "/content_reports/{reportId}": { "schema": "ContentReport", "description": "Copyright and abuse reports" }
+  }
+}

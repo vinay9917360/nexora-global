@@ -1,0 +1,624 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (matches firebase-blueprint.json v2.2)
+// ===============================================================
+//
+// Collection: /users_public/{uid}
+//   Document ID: Firebase Auth UID
+//   Description: Strictly PII-free public creator profile for channels and feeds.
+//   Fields:
+//     - uid: string (required, immutable, == doc uid & auth.uid on create, 1..128)
+//     - displayName: string (required, non-whitespace, 1..100)
+//     - handle: string (required, regex ^[a-z0-9_]{3,50}$)
+//     - photoURL: string (optional, HTTPS-only URL, 8..2048, no whitespace/quotes/<>)
+//     - role: string (required, immutable, locked to 'creator')
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Collection: /users_private/{uid}
+//   Document ID: Firebase Auth UID (single-doc owner-only access; list denied)
+//   Description: Owner-only verified PII and bounded JSON synced state (no unvalidated arrays).
+//   Fields:
+//     - uid: string (required, immutable, == doc uid & auth.uid on create, 1..128)
+//     - email: string (required, immutable, valid email <= 320, == auth.token.email on create)
+//     - phone: string (optional, <= 25, regex ^[+]?[0-9\s()-]{0,25}$)
+//     - syncedStateJson: string (optional, 0..32768)
+//     - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Collection: /contents/{contentId}
+//   Document ID: Content ID (matches data.id on create)
+//   Description: Community creator-published videos, shorts, movies, and cartoons.
+//   Fields:
+//     - id: string (required, immutable, == contentId on create, 1..80)
+//     - ownerId: string (required, immutable, == auth.uid on create, 1..128)
+//     - creatorName: string (required, immutable, == users_public[uid].displayName on create, 1..100)
+//     - title: string (required, non-whitespace, 1..160)
+//     - description: string (optional, 0..2000)
+//     - type: string (required, enum ['video', 'short', 'movie', 'cartoon'])
+//     - categorySlug: string (required, 1..40, regex ^[a-z0-9-]+$)
+//     - contentOrigin: string (required, immutable, locked to 'community')
+//     - thumbnailDataUrl: string (optional, <= 350000, raster data:image/...;base64,...)
+//     - mediaUrl: string (optional, HTTPS-only URL, 8..2048, no whitespace/quotes/<>)
+//     - durationLabel: string (optional, 0..20)
+//     - language: string (optional, 0..40)
+//     - ageRating: string (optional, 0..20; must be 'U' when isKidsSafe == true)
+//     - isKidsSafe: bool (required; consistency: !isKidsSafe || ageRating == 'U')
+//     - nexguardDeclared: bool (required, immutable, must be true)
+//     - isPublic: bool (required)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Collection: /social_posts/{postId}
+//   Document ID: Post ID (matches data.id on create)
+//   Description: Community feed posts with max 5 strictly validated hashtags and optional raster photo.
+//   Fields:
+//     - id: string (required, immutable, == postId on create, 1..80)
+//     - ownerId: string (required, immutable, == auth.uid on create, 1..128)
+//     - authorName: string (required, immutable, == users_public[uid].displayName on create, 1..100)
+//     - authorHandle: string (required, immutable, == users_public[uid].handle on create, ^[a-z0-9_]{3,50}$)
+//     - caption: string (required, non-whitespace, 1..1000)
+//     - hashtags: list<string> (required, <= 5 items; every index 0..4 checked, ^[a-zA-Z0-9_]+$, <= 30)
+//     - mediaDataUrl: string (optional, <= 350000, raster data:image/...;base64,...)
+//     - isPublic: bool (required)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Collection: /comments/{commentId}
+//   Document ID: Comment ID (matches data.id on create)
+//   Description: Comments on official catalog or community content with parent visibility enforced.
+//   Fields:
+//     - id: string (required, immutable, == commentId on create, 1..80)
+//     - contentId: string (required, immutable, 1..128)
+//     - ownerId: string (required, immutable, == auth.uid on create, 1..128)
+//     - authorName: string (required, immutable, == users_public[uid].displayName on create, 1..100)
+//     - body: string (required, non-whitespace, 1..1000)
+//     - parentIsPublic: bool (required, immutable, verified against parent /contents doc on create)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Collection: /monetization_applications/{uid}
+//   Document ID: Firebase Auth UID (single-doc owner-only access; list denied)
+//   Description: Partner Program KYC application (last 4 of PAN only; admin approves server-side).
+//   Fields:
+//     - uid: string (required, == doc uid & auth.uid on create, 1..128)
+//     - tier: string (required, enum ['tier1', 'tier2'])
+//     - kycName: string (required, non-whitespace, 1..120)
+//     - kycPanLast4: string (required, regex ^[A-Za-z0-9]{4}$)
+//     - payoutMethod: string (required, enum ['upi', 'bank', 'paypal'])
+//     - payoutDestination: string (required, format-checked per payoutMethod, 4..160)
+//     - status: string (required, locked to 'pending')
+//     - createdAt: timestamp (required, == request.time on create)
+//
+// Collection: /support_tickets/{ticketId}
+//   Document ID: Ticket ID (matches data.id on create)
+//   Description: Private user support ticket (admin/server manages updates).
+//   Fields:
+//     - id: string (required, == ticketId on create, 1..80)
+//     - ownerId: string (required, == auth.uid on create, 1..128)
+//     - subject: string (required, non-whitespace, 1..160)
+//     - priority: string (required, enum ['normal', 'high', 'urgent'])
+//     - message: string (required, non-whitespace, 1..2000)
+//     - status: string (required, locked to 'open')
+//     - createdAt: timestamp (required, == request.time on create)
+//
+// Collection: /content_reports/{reportId}
+//   Document ID: Report ID (matches data.id on create)
+//   Description: User-submitted copyright claim or abuse report (admin/server manages updates).
+//   Fields:
+//     - id: string (required, == reportId on create, 1..80)
+//     - reporterId: string (required, == auth.uid on create, 1..128)
+//     - targetType: string (required, enum ['content', 'post', 'comment', 'user'])
+//     - targetId: string (required, non-whitespace, 1..128)
+//     - reason: string (required, enum ['copyright', 'abuse', 'spam'])
+//     - details: string (required, non-whitespace, 1..2000)
+//     - status: string (required, locked to 'open')
+//     - createdAt: timestamp (required, == request.time on create)
+//
+// ===============================================================
+// Access Matrix (all rules require non-anonymous, email-verified auth)
+// ===============================================================
+//
+// Collection                     | get                                                          | list                                                        | create                                                                                                     | update                                                              | delete
+// -------------------------------|--------------------------------------------------------------|-------------------------------------------------------------|------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------|-------------------------------------
+// /users_public/{uid}            | isAuthenticated()                                            | isAuthenticated()                                           | isOwner(uid), uid==auth.uid, role=='creator', createdAt==now, valid                                        | isOwner(uid), uid/role/createdAt immutable, valid                   | isOwner(uid)
+// /users_private/{uid}           | isOwner(uid)                                                 | deny                                                        | isOwner(uid), uid==auth.uid, email==token.email, updatedAt==now, valid                                     | isOwner(uid), uid/email immutable, updatedAt==now, valid            | isOwner(uid)
+// /contents/{contentId}          | isAuthenticated() && (isPublic || ownerId==auth.uid)         | isAuthenticated() && (isPublic || ownerId==auth.uid)        | id==contentId, owner==auth.uid, creatorName==users_public, community, nexguard, createdAt==now, valid      | owner only, id/owner/origin/nexguard/createdAt/creatorName immut.   | owner only
+// /social_posts/{postId}         | isAuthenticated() && (isPublic || ownerId==auth.uid)         | isAuthenticated() && (isPublic || ownerId==auth.uid)        | id==postId, owner==auth.uid, authorName/Handle==users_public, createdAt==now, valid                        | owner only, id/owner/createdAt/authorName/authorHandle immut.       | owner only
+// /comments/{commentId}          | isAuthenticated() && (parentIsPublic || ownerId==auth.uid)   | isAuthenticated() && (parentIsPublic || ownerId==auth.uid)  | id==commentId, owner==auth.uid, authorName==users_public, parentIsPublic matches /contents, valid          | owner only, id/contentId/owner/authorName/parentIsPublic/createdAt  | comment owner OR parent content owner
+// /monetization_applications/{u} | isOwner(uid)                                                 | deny                                                        | isOwner(uid), uid==u, status=='pending', createdAt==now, valid                                             | deny (server/admin SDK only)                                        | deny (server only)
+// /support_tickets/{ticketId}    | isAuthenticated() && ownerId==auth.uid                       | isAuthenticated() && ownerId==auth.uid                      | id==ticketId, ownerId==auth.uid, status=='open', createdAt==now, valid                                     | deny (server/admin SDK only)                                        | deny (server only)
+// /content_reports/{reportId}    | isAuthenticated() && reporterId==auth.uid                    | isAuthenticated() && reporterId==auth.uid                   | id==reportId, reporterId==auth.uid, status=='open', createdAt==now, valid                                  | deny (server/admin SDK only)                                        | deny (server only)
+// All other paths                | deny                                                         | deny                                                        | deny                                                                                                       | deny                                                                | deny
+//
+// Notes:
+// - Firestore Rules are not query filters: client list queries must align with resource
+//   predicates (/contents & /social_posts: isPublic==true or ownerId==auth.uid;
+//   /comments: parentIsPublic==true or ownerId==auth.uid; /support_tickets: ownerId==auth.uid;
+//   /content_reports: reporterId==auth.uid).
+// - All reads/writes require non-anonymous authentication with email_verified == true.
+// - No unauthenticated access or allow read/write: if true rules exist anywhere.
+// - All exists() guards precede get() calls inline without eager let bindings.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // Core Helper Functions
+    // ---------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Rejects empty and whitespace-only strings while supporting multiline text.
+    function isNonEmptyString(value, maxLen) {
+      return value is string
+        && value.size() > 0
+        && value.size() <= maxLen
+        && value.matches('[\\s\\S]*\\S[\\s\\S]*');
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data)
+        || (data[field] is string
+          && data[field].size() >= minLen
+          && data[field].size() <= maxLen);
+    }
+
+    function isValidHandle(value) {
+      return value is string
+        && value.size() >= 3
+        && value.size() <= 50
+        && value.matches('^[a-z0-9_]{3,50}$');
+    }
+
+    function isValidOptionalPhone(data, field) {
+      return !(field in data)
+        || (data[field] is string
+          && data[field].size() <= 25
+          && data[field].matches('^[+]?[0-9\\s()-]{0,25}$'));
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() > 0
+        && email.size() <= 320
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$');
+    }
+
+    // HTTPS-only URLs with whitespace, quote, and angle-bracket characters rejected.
+    function isValidUrl(url) {
+      return url is string
+        && url.size() >= 8
+        && url.size() <= 2048
+        && url.matches('^https://[^\\s"\'<>]+$');
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) || isValidUrl(data[field]);
+    }
+
+    // Restrict inline media data URLs to raster image formats (blocks SVG/HTML XSS payloads).
+    function isValidImageDataUrl(url) {
+      return url is string
+        && url.size() > 0
+        && url.size() <= 350000
+        && url.matches('^data:image/(jpeg|jpg|png|webp|gif|avif);base64,[A-Za-z0-9+/=_-]+$');
+    }
+
+    function isValidOptionalImageDataUrl(data, field) {
+      return !(field in data) || isValidImageDataUrl(data[field]);
+    }
+
+    function isValidHashtag(value) {
+      return value is string
+        && value.size() > 0
+        && value.size() <= 30
+        && value.matches('^[a-zA-Z0-9_]+$');
+    }
+
+    // Explicitly validates every possible hashtag slot (max 5 items, indices 0..4).
+    function isValidHashtags(tags) {
+      return tags is list
+        && tags.size() <= 5
+        && (tags.size() < 1 || isValidHashtag(tags[0]))
+        && (tags.size() < 2 || isValidHashtag(tags[1]))
+        && (tags.size() < 3 || isValidHashtag(tags[2]))
+        && (tags.size() < 4 || isValidHashtag(tags[3]))
+        && (tags.size() < 5 || isValidHashtag(tags[4]));
+    }
+
+    function isValidPanLast4(value) {
+      return value is string
+        && value.size() == 4
+        && value.matches('^[A-Za-z0-9]{4}$');
+    }
+
+    function isValidPayoutDestination(method, destination) {
+      return (method == 'upi'
+          && destination is string
+          && destination.size() >= 4
+          && destination.size() <= 160
+          && destination.matches('^[^\\s@]+@[^\\s@]+$'))
+        || (method == 'paypal'
+          && isValidEmail(destination)
+          && destination.size() <= 160)
+        || (method == 'bank'
+          && destination is string
+          && destination.size() >= 4
+          && destination.size() <= 160
+          && destination.matches('[\\s\\S]*\\S[\\s\\S]*'));
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators (called on both create and update)
+    // ---------------------------------------------------------------
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'handle', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'handle', 'photoURL', 'role', 'createdAt'])
+        && isNonEmptyString(data.uid, 128)
+        && isNonEmptyString(data.displayName, 100)
+        && isValidHandle(data.handle)
+        && isValidOptionalUrl(data, 'photoURL')
+        && data.role == 'creator'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'syncedStateJson', 'updatedAt'])
+        && isNonEmptyString(data.uid, 128)
+        && isValidEmail(data.email)
+        && isValidOptionalPhone(data, 'phone')
+        && isValidOptionalString(data, 'syncedStateJson', 0, 32768)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContentItem(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'creatorName',
+          'title',
+          'type',
+          'categorySlug',
+          'contentOrigin',
+          'isKidsSafe',
+          'nexguardDeclared',
+          'isPublic',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'creatorName',
+          'title',
+          'description',
+          'type',
+          'categorySlug',
+          'contentOrigin',
+          'thumbnailDataUrl',
+          'mediaUrl',
+          'durationLabel',
+          'language',
+          'ageRating',
+          'isKidsSafe',
+          'nexguardDeclared',
+          'isPublic',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.id, 80)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.creatorName, 100)
+        && isNonEmptyString(data.title, 160)
+        && isValidOptionalString(data, 'description', 0, 2000)
+        && data.type in ['video', 'short', 'movie', 'cartoon']
+        && isNonEmptyString(data.categorySlug, 40)
+        && data.categorySlug.matches('^[a-z0-9-]+$')
+        && data.contentOrigin == 'community'
+        && isValidOptionalImageDataUrl(data, 'thumbnailDataUrl')
+        && isValidOptionalUrl(data, 'mediaUrl')
+        && isValidOptionalString(data, 'durationLabel', 0, 20)
+        && isValidOptionalString(data, 'language', 0, 40)
+        && isValidOptionalString(data, 'ageRating', 0, 20)
+        && data.isKidsSafe is bool
+        && (!data.isKidsSafe || data.get('ageRating', '') == 'U')
+        && data.nexguardDeclared is bool
+        && data.nexguardDeclared == true
+        && data.isPublic is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSocialPost(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'authorName',
+          'authorHandle',
+          'caption',
+          'hashtags',
+          'isPublic',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'authorName',
+          'authorHandle',
+          'caption',
+          'hashtags',
+          'mediaDataUrl',
+          'isPublic',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.id, 80)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.authorName, 100)
+        && isValidHandle(data.authorHandle)
+        && isNonEmptyString(data.caption, 1000)
+        && isValidHashtags(data.hashtags)
+        && isValidOptionalImageDataUrl(data, 'mediaDataUrl')
+        && data.isPublic is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+          'id',
+          'contentId',
+          'ownerId',
+          'authorName',
+          'body',
+          'parentIsPublic',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'contentId',
+          'ownerId',
+          'authorName',
+          'body',
+          'parentIsPublic',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.id, 80)
+        && isNonEmptyString(data.contentId, 128)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.authorName, 100)
+        && isNonEmptyString(data.body, 1000)
+        && data.parentIsPublic is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMonetizationApplication(data) {
+      return data.keys().hasAll([
+          'uid',
+          'tier',
+          'kycName',
+          'kycPanLast4',
+          'payoutMethod',
+          'payoutDestination',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'tier',
+          'kycName',
+          'kycPanLast4',
+          'payoutMethod',
+          'payoutDestination',
+          'status',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.uid, 128)
+        && data.tier in ['tier1', 'tier2']
+        && isNonEmptyString(data.kycName, 120)
+        && isValidPanLast4(data.kycPanLast4)
+        && data.payoutMethod in ['upi', 'bank', 'paypal']
+        && isValidPayoutDestination(data.payoutMethod, data.payoutDestination)
+        && data.status == 'pending'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'subject', 'priority', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'subject', 'priority', 'message', 'status', 'createdAt'])
+        && isNonEmptyString(data.id, 80)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.subject, 160)
+        && data.priority in ['normal', 'high', 'urgent']
+        && isNonEmptyString(data.message, 2000)
+        && data.status == 'open'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContentReport(data) {
+      return data.keys().hasAll([
+          'id',
+          'reporterId',
+          'targetType',
+          'targetId',
+          'reason',
+          'details',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'reporterId',
+          'targetType',
+          'targetId',
+          'reason',
+          'details',
+          'status',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.id, 80)
+        && isNonEmptyString(data.reporterId, 128)
+        && data.targetType in ['content', 'post', 'comment', 'user']
+        && isNonEmptyString(data.targetId, 128)
+        && data.reason in ['copyright', 'abuse', 'spam']
+        && isNonEmptyString(data.details, 2000)
+        && data.status == 'open'
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------------
+
+    // Public creator profiles (strictly PII-free).
+    match /users_public/{uid} {
+      allow get, list: if isAuthenticated();
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == 'creator'
+        && request.resource.data.createdAt == request.time
+        && isValidUserPublic(request.resource.data);
+      allow update: if isOwner(uid)
+        && areImmutableFieldsUnchanged(['uid', 'role', 'createdAt'])
+        && isValidUserPublic(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // Private user PII and bounded synced state (single-doc owner-only; no list).
+    match /users_private/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.auth.token.email_verified == true
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.updatedAt == request.time
+        && isValidUserPrivate(request.resource.data);
+      allow update: if isOwner(uid)
+        && areImmutableFieldsUnchanged(['uid', 'email'])
+        && request.resource.data.updatedAt == request.time
+        && isValidUserPrivate(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // Community creator uploads with attribution verified against /users_public.
+    match /contents/{contentId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.isPublic == true || resource.data.ownerId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.id == contentId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.contentOrigin == 'community'
+        && request.resource.data.nexguardDeclared == true
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/users_public/$(request.auth.uid))
+        && request.resource.data.creatorName == get(/databases/$(database)/documents/users_public/$(request.auth.uid)).data.displayName
+        && isValidContentItem(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'contentOrigin', 'nexguardDeclared', 'createdAt', 'creatorName'])
+        && isValidContentItem(request.resource.data);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Community social feed posts with attribution verified against /users_public.
+    match /social_posts/{postId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.isPublic == true || resource.data.ownerId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.id == postId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/users_public/$(request.auth.uid))
+        && request.resource.data.authorName == get(/databases/$(database)/documents/users_public/$(request.auth.uid)).data.displayName
+        && request.resource.data.authorHandle == get(/databases/$(database)/documents/users_public/$(request.auth.uid)).data.handle
+        && isValidSocialPost(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt', 'authorName', 'authorHandle'])
+        && isValidSocialPost(request.resource.data);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Comments with attribution and parent visibility enforced against /contents.
+    match /comments/{commentId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.parentIsPublic == true || resource.data.ownerId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.id == commentId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/users_public/$(request.auth.uid))
+        && request.resource.data.authorName == get(/databases/$(database)/documents/users_public/$(request.auth.uid)).data.displayName
+        && ((!exists(/databases/$(database)/documents/contents/$(request.resource.data.contentId))
+            && request.resource.data.parentIsPublic == true)
+          || (exists(/databases/$(database)/documents/contents/$(request.resource.data.contentId))
+            && ((get(/databases/$(database)/documents/contents/$(request.resource.data.contentId)).data.isPublic == true
+                && request.resource.data.parentIsPublic == true)
+              || (get(/databases/$(database)/documents/contents/$(request.resource.data.contentId)).data.ownerId == request.auth.uid
+                && request.resource.data.parentIsPublic == get(/databases/$(database)/documents/contents/$(request.resource.data.contentId)).data.isPublic))))
+        && isValidComment(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['id', 'contentId', 'ownerId', 'authorName', 'parentIsPublic', 'createdAt'])
+        && isValidComment(request.resource.data);
+      allow delete: if isAuthenticated()
+        && (resource.data.ownerId == request.auth.uid
+          || (exists(/databases/$(database)/documents/contents/$(resource.data.contentId))
+            && get(/databases/$(database)/documents/contents/$(resource.data.contentId)).data.ownerId == request.auth.uid));
+    }
+
+    // Creator monetization KYC applications (single-doc owner-only; no list; server/admin reviews updates).
+    match /monetization_applications/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && isValidMonetizationApplication(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Private support tickets (immutable from client after creation).
+    match /support_tickets/{ticketId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.id == ticketId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time
+        && isValidSupportTicket(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Copyright and abuse reports (immutable from client after creation).
+    match /content_reports/{reportId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.reporterId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.id == reportId
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time
+        && isValidContentReport(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Default deny for all other paths.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

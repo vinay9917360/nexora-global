@@ -1,8 +1,10 @@
-const CACHE_NAME = 'nexora-pwa-v5';
+const CACHE_NAME = 'nexora-pwa-v7';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
+  './firebase-config.js',
+  './firebase-cloud.js',
   './data.js',
   './store.js',
   './app.js',

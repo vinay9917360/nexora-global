@@ -133,9 +133,11 @@
     }
     const modeInd = document.getElementById('modeIndicator');
     if (modeInd) {
-      modeInd.textContent = Store.getMode() === 'api'
-        ? 'Live Cloud Connected · Protected by NexGuard™'
-        : 'Protected by NexGuard™ Copyright Shield';
+      modeInd.textContent = Store.isCloudSignedIn()
+        ? '🟢 Cloud Synced (Google Cloud · Protected by NexGuard™)'
+        : (Store.getMode() === 'api'
+          ? 'Live Cloud Connected · Protected by NexGuard™'
+          : '☁️ Sign in with Google to sync permanently · NexGuard™');
     }
   }
 
@@ -723,12 +725,17 @@
         <div><h2>🎬 NexStudio — Upload &amp; Go Live</h2><div class="sub">Upload videos, Shorts &amp; photos — verified accounts only</div></div>
         <button class="btn btn-ghost btn-sm" data-tab="earn">💰 Monetization →</button>
       </div>
-      ${Store.getMode() !== 'api' ? `
-        <div class="offline-banner">
-          <span>⚠️</span>
-          <div><strong>Local Device Mode:</strong> Cloud server is not linked yet, so uploads stay only on this phone. Uninstalling or reinstalling the app deletes local uploads until your live Cloud Server is connected (see <strong>You → Cloud Backend Server</strong>).</div>
+      ${Store.isCloudSignedIn() ? `
+        <div class="offline-banner" style="background:rgba(34,197,94,0.12);border-color:rgba(34,197,94,0.45);color:#bbf7d0">
+          <span>🟢</span>
+          <div><strong>Cloud Sync Active (Google Cloud · nexora-db):</strong> Your uploads, cover photos, and channel metadata save permanently to Cloud Firestore and survive app reinstalls. <em>(Large raw video blobs need Cloud Storage / R2 for permanent streaming.)</em></div>
         </div>
-      ` : ''}
+      ` : (Store.getMode() !== 'api' ? `
+        <div class="offline-banner">
+          <span>☁️</span>
+          <div><strong>Sign in with Google for Cloud Sync:</strong> Guests / local-mode uploads stay only on this phone and clear on reinstall. Tap <strong>Create Account → Continue with Google</strong> to save permanently to Google Cloud.</div>
+        </div>
+      ` : '')}
       ${!s.user ? `
         <div class="panel" style="text-align:center;padding:34px 18px;border-color:var(--mag)">
           <h3>🔒 Verified Account Required to Upload or Go Live</h3>
@@ -957,13 +964,13 @@
           </div>
 
           <div class="panel">
-            <h3>🔌 Cloud Backend Server</h3>
-            <p class="muted" style="font-size:0.76rem;margin-bottom:7px">Status: <strong>${Store.getMode() === 'api' ? '🟢 Live Cloud API Connected' : '🟡 Local Device Mode (data clears on uninstall)'}</strong></p>
+            <h3>🔌 Cloud Sync &amp; Backend</h3>
+            <p class="muted" style="font-size:0.76rem;margin-bottom:7px">Status: <strong>${Store.isCloudSignedIn() ? '🟢 Google Cloud Synced (nexora-db)' : (Store.getMode() === 'api' ? '🟢 Live Cloud API Connected' : '☁️ Firebase Ready — Sign in with Google to sync')}</strong></p>
             <div style="display:flex;gap:6px">
               <input id="apiBaseInput" type="url" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(s.apiBase || '')}" placeholder="https://api.yourdomain.com" style="flex:1;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.78rem" />
               <button class="btn btn-ghost btn-sm" id="saveApiBtn">Link</button>
             </div>
-            ${Store.getMode() !== 'api' ? `<p class="muted" style="font-size:0.71rem;margin-top:6px">Link your deployed Cloud Run / Render URL here to enable cloud uploads, real OTP/Google Sign-In, cross-device sync, and live payments.</p>` : ''}
+            <p class="muted" style="font-size:0.71rem;margin-top:6px">Your Google account syncs profiles, watchlists, playlists, posts &amp; uploads across reinstalls via Cloud Firestore (<code>nexora-db</code>).</p>
           </div>
         </aside>
       </div>
@@ -1274,9 +1281,50 @@
         inp.focus();
       }
     } else if (id === 'oauthGoogleBtn') {
-      showAuthAlert(Store.getCapabilities().googleOAuth
-        ? 'Launching Google Sign-In…'
-        : 'Google Sign-In needs your live cloud server (Firebase Auth) connected first. For now, tap "Create Account" with Email + OTP below.', true);
+      if (window.NexOraEnv?.isNative) {
+        showAuthAlert('Inside the Android app, Google Sign-In popups may be restricted by WebView. Tap "Open in Browser" below to sign in with Google, or use Email + OTP below.', true);
+        const box = document.getElementById('authAlert');
+        if (box) {
+          const link = document.createElement('a');
+          link.href = 'https://nexora-global-389973467693.asia-southeast1.run.app/';
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = ' → Open in Browser to Sign In';
+          link.style.color = '#fff';
+          link.style.fontWeight = '700';
+          link.style.textDecoration = 'underline';
+          box.appendChild(link);
+        }
+        return;
+      }
+      try {
+        showAuthAlert('Opening Google Sign-In…', true);
+        const res = await Store.signInWithGoogle();
+        if (res && res.user) {
+          await refreshData();
+          closeModal();
+          toast(`✅ Signed in as ${res.user.name} (Cloud Sync Active!)`);
+          render();
+        }
+      } catch (err) {
+        showAuthAlert(err.message || 'Google Sign-In failed. Please try again.');
+        if (err.showBrowserLink) {
+          const box = document.getElementById('authAlert');
+          if (box) {
+            const link = document.createElement('a');
+            link.href = window.location.href;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = ' Open in Browser to Sign In';
+            link.style.color = '#fff';
+            link.style.fontWeight = '700';
+            link.style.textDecoration = 'underline';
+            link.style.display = 'inline-block';
+            link.style.marginLeft = '6px';
+            box.appendChild(link);
+          }
+        }
+      }
     } else if (id === 'oauthFacebookBtn') {
       showAuthAlert(Store.getCapabilities().facebookOAuth
         ? 'Launching Facebook Login…'
@@ -1514,12 +1562,45 @@
   }, 9000);
 
   (async function init() {
+    if (window.location.hostname === '127.0.0.1') {
+      const u = new URL(window.location.href);
+      u.hostname = 'localhost';
+      window.location.replace(u.toString());
+      return;
+    }
     const hash = window.location.hash.replace('#', '');
     if (['home', 'originals', 'creators', 'ott', 'sports', 'shorts', 'social', 'shows', 'studio', 'earn', 'profile'].includes(hash)) currentTab = hash;
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http') && !window.NexOraEnv?.isNative) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
     await Store.detectBackend();
+    if (window.NexOraCloud && typeof window.NexOraCloud.onAuthChange === 'function') {
+      window.NexOraCloud.onAuthChange(async (fbUser) => {
+        if (fbUser) {
+          try {
+            const hydrated = await window.NexOraCloud.ensureUserDocs(fbUser);
+            if (hydrated) {
+              const s = Store.getState();
+              if (hydrated.privateData) {
+                if (Array.isArray(hydrated.privateData.watchlist)) s.watchlist = hydrated.privateData.watchlist;
+                if (Array.isArray(hydrated.privateData.history)) s.history = hydrated.privateData.history;
+                if (Array.isArray(hydrated.privateData.likedContent)) s.likedContent = hydrated.privateData.likedContent;
+                if (Array.isArray(hydrated.privateData.following)) s.following = hydrated.privateData.following;
+                if (Array.isArray(hydrated.privateData.playlists)) s.playlists = hydrated.privateData.playlists;
+              }
+              s.user = {
+                id: hydrated.uid, uid: hydrated.uid, name: hydrated.name, email: hydrated.email,
+                handle: hydrated.handle, photoURL: hydrated.photoURL, isVerified: true, provider: 'google', role: 'creator',
+              };
+              s.token = `fb_${hydrated.uid}`;
+              Store.persist();
+              await refreshData();
+              render();
+            }
+          } catch (e) { console.warn('Cloud session restore failed:', e.message); }
+        }
+      });
+    }
     await refreshData();
     render();
     setTimeout(() => {

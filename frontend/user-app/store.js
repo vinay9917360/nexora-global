@@ -45,7 +45,7 @@
       user: null,
       token: null,
       accounts: {}, // email -> { name, email, phone, passwordHash, verified, otp }
-      apiBase: window.NEXORA_API_BASE || '',
+      apiBase: window.NEXORA_API_BASE || 'https://nexora-global-389973467693.asia-southeast1.run.app',
       onboarded: false,
       interests: [],
       kidsSafe: false,
@@ -254,8 +254,49 @@
     return { user: state.user };
   }
 
+  function isCloudSignedIn() {
+    return Boolean(window.NexOraCloud && window.NexOraCloud.isReady() && window.NexOraCloud.getCurrentUser());
+  }
+
+  function scheduleCloudSync() {
+    if (!isCloudSignedIn()) return;
+    window.NexOraCloud.syncPrivateState(state).catch((e) => console.warn('Cloud sync failed:', e.message));
+  }
+
+  async function signInWithGoogle() {
+    if (!window.NexOraCloud || !window.NexOraCloud.isReady()) {
+      throw new Error('Google Cloud Sign-In is still loading. Check your internet and try again.');
+    }
+    const fbUser = await window.NexOraCloud.signInWithGoogle();
+    if (!fbUser) return null;
+    if (fbUser.privateData) {
+      if (Array.isArray(fbUser.privateData.watchlist)) state.watchlist = fbUser.privateData.watchlist;
+      if (Array.isArray(fbUser.privateData.history)) state.history = fbUser.privateData.history;
+      if (Array.isArray(fbUser.privateData.likedContent)) state.likedContent = fbUser.privateData.likedContent;
+      if (Array.isArray(fbUser.privateData.following)) state.following = fbUser.privateData.following;
+      if (Array.isArray(fbUser.privateData.playlists)) state.playlists = fbUser.privateData.playlists;
+    }
+    state.user = {
+      id: fbUser.uid,
+      uid: fbUser.uid,
+      name: fbUser.name,
+      email: fbUser.email,
+      handle: fbUser.handle,
+      photoURL: fbUser.photoURL,
+      isVerified: true,
+      provider: 'google',
+      role: 'creator',
+    };
+    state.token = `fb_${fbUser.uid}`;
+    persist();
+    return { user: state.user };
+  }
+
   async function logout() {
-    if (mode === 'api' && state.token) {
+    if (window.NexOraCloud && window.NexOraCloud.getCurrentUser()) {
+      try { await window.NexOraCloud.signOutFirebase(); } catch { /* ignore */ }
+    }
+    if (mode === 'api' && state.token && !String(state.token).startsWith('fb_')) {
       try { await apiFetch('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
     }
     state.user = null;
@@ -265,32 +306,64 @@
 
   // ---- CONTENT, STORIES, POSTS, SHOWS ----
   async function getAllContent() {
-    if (mode === 'api') {
-      try { return (await apiFetch('/api/content')).items || []; } catch { /* fall through */ }
+    const merged = [];
+    const seen = new Set();
+    if (isCloudSignedIn()) {
+      try {
+        const cloudItems = await window.NexOraCloud.fetchPublicContents();
+        for (const it of cloudItems) { if (!seen.has(it.id)) { seen.add(it.id); merged.push(it); } }
+      } catch (e) { console.warn('Cloud content load failed:', e.message); }
     }
-    const hydrated = [];
+    if (mode === 'api') {
+      try {
+        const apiItems = (await apiFetch('/api/content')).items || [];
+        for (const it of apiItems) { if (!seen.has(it.id)) { seen.add(it.id); merged.push(it); } }
+        if (merged.length) return merged;
+      } catch { /* fall through */ }
+    }
     for (const item of state.customContent) {
+      if (seen.has(item.id)) continue;
       const copy = { ...item };
       if (item.blobKey) {
         const url = await loadBlobUrl(item.blobKey);
         if (url) { copy.mediaUrl = url; if (item.isImage) copy.thumbnailUrl = url; }
       }
-      hydrated.push(copy);
+      seen.add(copy.id);
+      merged.push(copy);
     }
-    return [...hydrated, ...window.NEXORA_SEED.content];
+    for (const s of window.NEXORA_SEED.content) {
+      if (!seen.has(s.id)) merged.push(s);
+    }
+    return merged;
   }
 
   async function getPosts() {
-    if (mode === 'api') {
-      try { return (await apiFetch('/api/social/posts')).posts || []; } catch { /* fall through */ }
+    const merged = [];
+    const seen = new Set();
+    if (isCloudSignedIn()) {
+      try {
+        const cloudPosts = await window.NexOraCloud.fetchPublicPosts();
+        for (const p of cloudPosts) { if (!seen.has(p.id)) { seen.add(p.id); merged.push(p); } }
+      } catch (e) { console.warn('Cloud posts load failed:', e.message); }
     }
-    const custom = [];
+    if (mode === 'api') {
+      try {
+        const apiPosts = (await apiFetch('/api/social/posts')).posts || [];
+        for (const p of apiPosts) { if (!seen.has(p.id)) { seen.add(p.id); merged.push(p); } }
+        if (merged.length) return merged;
+      } catch { /* fall through */ }
+    }
     for (const p of state.customPosts) {
+      if (seen.has(p.id)) continue;
       const copy = { ...p };
       if (p.blobKey) { const url = await loadBlobUrl(p.blobKey); if (url) copy.media_url = url; }
-      custom.push(copy);
+      seen.add(copy.id);
+      merged.push(copy);
     }
-    return [...custom, ...window.NEXORA_SEED.posts];
+    for (const sp of window.NEXORA_SEED.posts) {
+      if (!seen.has(sp.id)) merged.push(sp);
+    }
+    return merged;
   }
 
   async function getStories() {
@@ -313,6 +386,15 @@
   async function uploadMedia({ title, description, type, categorySlug, file, isKidsSafe, nexguardDeclared }) {
     if (!state.user) throw new Error('AUTH_REQUIRED');
     if (!nexguardDeclared) throw new Error('Please accept the NexGuard™ Originality Declaration.');
+    if (isCloudSignedIn()) {
+      const { item, isVideoFallback } = await window.NexOraCloud.saveContent({ title, description, type, categorySlug, file, isKidsSafe });
+      return {
+        item,
+        message: isVideoFallback
+          ? 'Saved to Cloud Firestore! (Note: raw large video files need Cloud Storage/R2; cover & metadata stay synced across reinstalls.)'
+          : '☁️ Published to Cloud Firestore — persists across reinstalls & all devices!',
+      };
+    }
     if (mode === 'api') {
       const fd = new FormData();
       fd.append('title', title); fd.append('description', description); fd.append('type', type);
@@ -342,11 +424,14 @@
     };
     state.customContent.unshift({ ...item, mediaUrl: isImage ? '' : item.mediaUrl, thumbnailUrl: isImage ? '' : item.thumbnailUrl });
     persist();
-    return { item, message: 'Published to your channel with NexGuard™ Originality Shield!' };
+    return { item, message: 'Published locally! Sign in with Google to save permanently in the cloud.' };
   }
 
   async function addPost({ caption, file }) {
     if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (isCloudSignedIn()) {
+      return await window.NexOraCloud.savePost({ caption, file });
+    }
     if (mode === 'api') return await apiFetch('/api/social/posts', { method: 'POST', body: JSON.stringify({ caption }) });
     const id = `pst_${Date.now().toString(36)}`;
     let blobKey = null, media_url = 'assets/images/hero-cinema.jpg';
@@ -523,21 +608,35 @@
 
   async function applyMonetization({ kycName, kycPan, tier, payoutMethod, payoutDestination }) {
     if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (isCloudSignedIn()) {
+      const res = await window.NexOraCloud.saveMonetizationApplication({ kycName, kycPan, tier, payoutMethod, payoutDestination });
+      state.monetizationApp = res.application;
+      persist();
+      return { application: res.application, message: '☁️ Partner Program & KYC application saved to Cloud Firestore!' };
+    }
     if (mode === 'api') {
       return await apiFetch('/api/monetization/apply', { method: 'POST', body: JSON.stringify({ kycName, kycPan, tier, payoutMethod, payoutDestination }) });
     }
     state.monetizationApp = { tier, status: 'pending', kyc_name: kycName, kyc_pan_last4: String(kycPan || '').slice(-4), payout_method: payoutMethod, payout_destination: payoutDestination, created_at: new Date().toLocaleDateString() };
     persist();
-    return { application: state.monetizationApp, message: 'Partner Program & KYC application submitted for Admin review!' };
+    return { application: state.monetizationApp, message: 'Partner Program & KYC application submitted locally.' };
   }
 
   async function submitTicket({ subject, message, priority }) {
+    if (isCloudSignedIn()) {
+      const t = await window.NexOraCloud.saveTicket({ subject, message, priority });
+      state.supportTickets.unshift(t); persist(); return t;
+    }
     if (mode === 'api') return await apiFetch('/api/support/tickets', { method: 'POST', body: JSON.stringify({ subject, message, priority }) });
     const t = { id: `sup_${Date.now().toString(36)}`, subject, message, priority, status: 'open', createdAt: new Date().toLocaleString() };
     state.supportTickets.unshift(t); persist(); return t;
   }
 
   async function submitReport({ targetType, targetId, reason, details }) {
+    if (isCloudSignedIn()) {
+      const r = await window.NexOraCloud.saveReport({ targetType, targetId, reason, details });
+      state.reports.unshift(r); persist(); return r;
+    }
     if (mode === 'api') return await apiFetch('/api/reports', { method: 'POST', body: JSON.stringify({ targetType, targetId, reason, details }) });
     const r = { id: `rpt_${Date.now().toString(36)}`, targetType, targetId, reason, details, status: 'open', createdAt: new Date().toLocaleString() };
     state.reports.unshift(r); persist(); return r;
@@ -548,6 +647,7 @@
     getMode: () => mode,
     getApiBase: () => resolvedApi,
     getCapabilities: () => capabilities,
+    isCloudSignedIn,
     hasLiveGateway,
     persist,
     detectBackend,
@@ -556,6 +656,7 @@
     verifyOtp,
     resendOtp,
     login,
+    signInWithGoogle,
     logout,
     getAllContent,
     getPosts,
@@ -575,26 +676,30 @@
       const idx = state.watchlist.indexOf(id);
       if (idx >= 0) state.watchlist.splice(idx, 1); else state.watchlist.unshift(id);
       persist();
-      if (mode === 'api' && state.token) apiFetch(`/api/watchlist/${id}`, { method: 'POST' }).catch(() => {});
+      scheduleCloudSync();
+      if (mode === 'api' && state.token && !String(state.token).startsWith('fb_')) apiFetch(`/api/watchlist/${id}`, { method: 'POST' }).catch(() => {});
       return idx < 0;
     },
     toggleLikeContent(id) {
       const idx = state.likedContent.indexOf(id);
       if (idx >= 0) state.likedContent.splice(idx, 1); else state.likedContent.push(id);
       persist();
-      if (mode === 'api' && state.token) apiFetch(`/api/content/${id}/react`, { method: 'POST', body: JSON.stringify({ reaction: 'like' }) }).catch(() => {});
+      scheduleCloudSync();
+      if (mode === 'api' && state.token && !String(state.token).startsWith('fb_')) apiFetch(`/api/content/${id}/react`, { method: 'POST', body: JSON.stringify({ reaction: 'like' }) }).catch(() => {});
       return idx < 0;
     },
     toggleFollow(id) {
       const idx = state.following.indexOf(id);
       if (idx >= 0) state.following.splice(idx, 1); else state.following.push(id);
       persist();
-      if (mode === 'api' && state.token) apiFetch(`/api/creators/${id}/follow`, { method: 'POST' }).catch(() => {});
+      scheduleCloudSync();
+      if (mode === 'api' && state.token && !String(state.token).startsWith('fb_')) apiFetch(`/api/creators/${id}/follow`, { method: 'POST' }).catch(() => {});
       return idx < 0;
     },
     addHistory(id) {
       state.history = [id, ...state.history.filter((x) => x !== id)].slice(0, 20);
       persist();
+      scheduleCloudSync();
       if (mode === 'api') apiFetch(`/api/content/${id}/view`, { method: 'POST', body: '{}' }).catch(() => {});
     },
     addComment(contentId, body) {
@@ -602,7 +707,8 @@
       const c = { id: `c_${Date.now()}`, author_name: state.user.name, body, created_at: 'Just now' };
       state.comments[contentId] = [c, ...(state.comments[contentId] || [])];
       persist();
-      if (mode === 'api' && state.token) apiFetch(`/api/content/${contentId}/comments`, { method: 'POST', body: JSON.stringify({ body }) }).catch(() => {});
+      if (isCloudSignedIn()) window.NexOraCloud.saveComment(contentId, body).catch(() => {});
+      else if (mode === 'api' && state.token) apiFetch(`/api/content/${contentId}/comments`, { method: 'POST', body: JSON.stringify({ body }) }).catch(() => {});
       return c;
     },
     addDm(peerId, text) {
@@ -610,12 +716,13 @@
       state.dms[peerId] = state.dms[peerId] || [];
       state.dms[peerId].push({ from: 'me', author: state.user.name, text, ts: Date.now() });
       persist();
-      if (mode === 'api' && state.token) apiFetch(`/api/messages/${peerId}`, { method: 'POST', body: JSON.stringify({ body: text }) }).catch(() => {});
+      if (mode === 'api' && state.token && !String(state.token).startsWith('fb_')) apiFetch(`/api/messages/${peerId}`, { method: 'POST', body: JSON.stringify({ body: text }) }).catch(() => {});
     },
     createPlaylist(title) {
       if (!title) return;
       state.playlists.unshift({ id: `ply_${Date.now().toString(36)}`, title, itemIds: [] });
       persist();
+      scheduleCloudSync();
     },
   };
 })();
