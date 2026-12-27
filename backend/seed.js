@@ -329,22 +329,25 @@ export async function seedDatabase() {
   ];
 
   for (const item of contentItems) {
+    const isOfficial = ['usr_studio', 'usr_sports', 'usr_kids'].includes(item.creator_id) || item.id === 'cnt_pulse_fest';
     await run(
       `INSERT INTO content_items (
         id, title, description, type, category_slug, subcategory, tags,
         thumbnail_url, media_url, duration_label, language, age_rating,
         is_kids_safe, is_original, is_featured, is_trending, is_live,
         visibility, status, quality_badge, creator_id, creator_name,
-        nexguard_license, content_hash, views_count, likes_count
+        content_origin, nexguard_license, content_hash, views_count, likes_count
       ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
       ) ON CONFLICT (id) DO NOTHING`,
       [
         item.id, item.title, item.description, item.type, item.category_slug,
         item.subcategory, JSON.stringify(item.tags), item.thumb, item.media,
         item.dur, item.lang, item.age, item.kids, true, item.featured,
         item.trending, item.live, 'public', item.status, item.quality,
-        item.creator_id, item.creator_name, 'NexGuard™ Original License',
+        item.creator_id, item.creator_name,
+        isOfficial ? 'official' : 'community',
+        isOfficial ? 'NexOra™ Official Studio Release' : 'NexGuard™ Creator Original License',
         sha256(item.id + ':' + item.title), item.views, item.likes,
       ]
     );

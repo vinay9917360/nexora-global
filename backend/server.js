@@ -12,6 +12,8 @@ import { Server as SocketIOServer } from 'socket.io';
 
 import { initDb, getDbMode, query, getOne, run } from './db.js';
 import { seedDatabase } from './seed.js';
+import { storeUploadedFile, getStorageConfig } from './storage.js';
+import { analyzeUploadRisk, normalizeSignature } from './copyright.js';
 import {
   genId,
   hashPassword,
@@ -100,6 +102,8 @@ function formatContent(row) {
     qualityBadge: row.quality_badge || '4K HDR',
     creatorId: row.creator_id || '',
     creatorName: row.creator_name || 'NexOra Studios',
+    contentOrigin: row.content_origin || 'community',
+    riskScore: Number(row.risk_score || 0),
     nexguardLicense: row.nexguard_license || 'NexGuard™ Original License',
     viewsCount: Number(row.views_count || 0),
     likesCount: Number(row.likes_count || 0),
@@ -281,6 +285,15 @@ export async function createApp() {
       })),
       categories,
       ads,
+      capabilities: {
+        googleOAuth: Boolean(process.env.GOOGLE_CLIENT_ID),
+        facebookOAuth: Boolean(process.env.FACEBOOK_APP_ID),
+        liveRazorpay: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+        liveStripe: Boolean(process.env.STRIPE_SECRET_KEY),
+        storageDriver: getStorageConfig().driver,
+        otpEmailReady: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
+        otpSmsReady: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN),
+      },
     });
   });
 
@@ -290,8 +303,18 @@ export async function createApp() {
   });
 
   // =========================================================================
-  // 2. AUTHENTICATION, SESSIONS, OTP & TOTP MFA
+  // 2. AUTHENTICATION, SESSIONS, MANDATORY OTP, OAUTH & TOTP MFA
   // =========================================================================
+  async function issueSession(req, user) {
+    const sid = genId('ses');
+    await run(
+      `INSERT INTO user_sessions (id, user_id, device_label, ip_address, user_agent) VALUES ($1,$2,$3,$4,$5)`,
+      [sid, user.id, sanitizeText(req.headers['x-device-label'] || 'Web Browser', 100), req.ip || '', sanitizeText(req.headers['user-agent'] || '', 250)]
+    );
+    const token = signToken({ sub: user.id, role: user.role, sid });
+    return { token, user: publicUser(user) };
+  }
+
   app.post('/api/auth/register', async (req, res) => {
     try {
       const name = sanitizeText(req.body.name, 100);
@@ -316,12 +339,12 @@ export async function createApp() {
       const pwHash = hashPassword(password);
 
       await run(
-        `INSERT INTO users (id, name, handle, email, phone, password_hash, role, email_verified, status)
-         VALUES ($1,$2,$3,$4,$5,$6,'creator',0,'active')`,
+        `INSERT INTO users (id, name, handle, email, phone, password_hash, role, email_verified, phone_verified, status)
+         VALUES ($1,$2,$3,$4,$5,$6,'creator',0,0,'active')`,
         [id, name, handle, email, phone, pwHash]
       );
 
-      // Generate hashed 6-digit verification OTP
+      // Mandatory OTP before login session is granted!
       const otpCode = generateOtpCode();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       await run(
@@ -329,23 +352,15 @@ export async function createApp() {
         [genId('otp'), email, sha256(otpCode), expiresAt]
       );
       if (process.env.NODE_ENV !== 'test') {
-        console.log(`[NexOra OTP] Verification code for ${email}: ${otpCode} (connect SMTP/SMS provider for live delivery)`);
+        console.log(`[NexOra OTP] Mandatory verification code for ${email}: ${otpCode}`);
       }
 
-      const sid = genId('ses');
-      await run(
-        `INSERT INTO user_sessions (id, user_id, device_label, ip_address, user_agent) VALUES ($1,$2,$3,$4,$5)`,
-        [sid, id, sanitizeText(req.headers['x-device-label'] || 'Web Browser', 100), req.ip || '', sanitizeText(req.headers['user-agent'] || '', 250)]
-      );
-
-      const user = await getOne('SELECT * FROM users WHERE id = $1', [id]);
-      const token = signToken({ sub: id, role: user.role, sid });
       res.status(201).json({
-        token,
-        user: publicUser(user),
+        token: null,
         otpRequired: true,
+        email,
         otpHint: process.env.NODE_ENV === 'production' ? undefined : otpCode,
-        message: 'Account created! Enter your 6-digit verification code to verify your account.',
+        message: 'Account created! Enter your 6-digit OTP verification code to activate and sign in.',
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -368,6 +383,23 @@ export async function createApp() {
       if (user.status === 'deactivated') {
         return res.status(403).json({ error: 'This account has been deactivated.' });
       }
+
+      // Enforce mandatory OTP verification before allowing sign-in (admins bootstrapped via env are pre-verified)
+      if (!user.email_verified && !user.phone_verified && user.role !== 'super_admin') {
+        await run(`UPDATE otp_verifications SET consumed = 1 WHERE target = $1 AND purpose = 'verify_account' AND consumed = 0`, [email]);
+        const otpCode = generateOtpCode();
+        await run(
+          `INSERT INTO otp_verifications (id, target, purpose, code_hash, expires_at) VALUES ($1,$2,'verify_account',$3,$4)`,
+          [genId('otp'), email, sha256(otpCode), new Date(Date.now() + 10 * 60 * 1000).toISOString()]
+        );
+        return res.status(403).json({
+          error: 'Account verification required. Enter the 6-digit OTP code before signing in.',
+          otpRequired: true,
+          email,
+          otpHint: process.env.NODE_ENV === 'production' ? undefined : otpCode,
+        });
+      }
+
       if (user.mfa_enabled) {
         if (!mfaCode) {
           return res.status(200).json({ mfaRequired: true, message: 'Enter your 6-digit authenticator code.' });
@@ -377,13 +409,7 @@ export async function createApp() {
         }
       }
 
-      const sid = genId('ses');
-      await run(
-        `INSERT INTO user_sessions (id, user_id, device_label, ip_address, user_agent) VALUES ($1,$2,$3,$4,$5)`,
-        [sid, user.id, sanitizeText(req.headers['x-device-label'] || 'Web Browser', 100), req.ip || '', sanitizeText(req.headers['user-agent'] || '', 250)]
-      );
-      const token = signToken({ sub: user.id, role: user.role, sid });
-      res.json({ token, user: publicUser(user) });
+      res.json(await issueSession(req, user));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -393,7 +419,7 @@ export async function createApp() {
     const email = sanitizeText(req.body.email, 180).toLowerCase();
     const code = sanitizeText(req.body.code, 10);
     const otp = await getOne(
-      `SELECT * FROM otp_verifications WHERE target = $1 AND consumed = 0 ORDER BY created_at DESC LIMIT 1`,
+      `SELECT * FROM otp_verifications WHERE target = $1 AND purpose = 'verify_account' AND consumed = 0 ORDER BY created_at DESC LIMIT 1`,
       [email]
     );
     if (!otp) return res.status(404).json({ error: 'No pending OTP found.' });
@@ -406,7 +432,71 @@ export async function createApp() {
     await run('UPDATE otp_verifications SET consumed = 1 WHERE id = $1', [otp.id]);
     await run('UPDATE users SET email_verified = 1, is_verified = 1 WHERE email = $1', [email]);
     const user = await getOne('SELECT * FROM users WHERE email = $1', [email]);
-    res.json({ verified: true, user: publicUser(user) });
+    if (!user) return res.status(404).json({ error: 'Account not found.' });
+    const session = await issueSession(req, user);
+    res.json({ verified: true, ...session });
+  });
+
+  app.post('/api/auth/oauth/google', async (req, res) => {
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(501).json({
+        error: 'Google Sign-In requires GOOGLE_CLIENT_ID configured on the server. Use Email/Phone + OTP verification in the meantime.',
+      });
+    }
+    try {
+      const idToken = sanitizeText(req.body.idToken || '', 4000);
+      if (!idToken) return res.status(400).json({ error: 'Google ID token is required.' });
+      const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      if (!verifyRes.ok) return res.status(401).json({ error: 'Invalid Google sign-in token.' });
+      const info = await verifyRes.json();
+      if (info.aud !== process.env.GOOGLE_CLIENT_ID || !info.email) {
+        return res.status(401).json({ error: 'Google token audience mismatch.' });
+      }
+      const email = info.email.toLowerCase();
+      let user = await getOne('SELECT * FROM users WHERE email = $1', [email]);
+      if (!user) {
+        const id = genId('usr');
+        await run(
+          `INSERT INTO users (id, name, handle, email, password_hash, role, avatar_url, email_verified, is_verified, status)
+           VALUES ($1,$2,$3,$4,$5,'creator',$6,1,1,'active')`,
+          [id, info.name || email.split('@')[0], `${email.split('@')[0].slice(0, 18)}_${id.slice(-4)}`, email, hashPassword(genId('oauth')), info.picture || '']
+        );
+        user = await getOne('SELECT * FROM users WHERE id = $1', [id]);
+      }
+      res.json(await issueSession(req, user));
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/oauth/facebook', async (req, res) => {
+    if (!process.env.FACEBOOK_APP_ID) {
+      return res.status(501).json({
+        error: 'Facebook Login requires FACEBOOK_APP_ID configured on the server. Use Email/Phone + OTP verification in the meantime.',
+      });
+    }
+    try {
+      const accessToken = sanitizeText(req.body.accessToken || '', 2000);
+      if (!accessToken) return res.status(400).json({ error: 'Facebook access token required.' });
+      const verifyRes = await fetch(`https://graph.facebook.com/me?fields=id,name,email,picture&access_token=${encodeURIComponent(accessToken)}`);
+      if (!verifyRes.ok) return res.status(401).json({ error: 'Invalid Facebook login token.' });
+      const info = await verifyRes.json();
+      if (!info.email) return res.status(400).json({ error: 'Facebook account did not share an email address.' });
+      const email = info.email.toLowerCase();
+      let user = await getOne('SELECT * FROM users WHERE email = $1', [email]);
+      if (!user) {
+        const id = genId('usr');
+        await run(
+          `INSERT INTO users (id, name, handle, email, password_hash, role, avatar_url, email_verified, is_verified, status)
+           VALUES ($1,$2,$3,$4,$5,'creator',$6,1,1,'active')`,
+          [id, info.name || email.split('@')[0], `${email.split('@')[0].slice(0, 18)}_${id.slice(-4)}`, email, hashPassword(genId('oauth')), info.picture?.data?.url || '']
+        );
+        user = await getOne('SELECT * FROM users WHERE id = $1', [id]);
+      }
+      res.json(await issueSession(req, user));
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
   app.post('/api/auth/resend-otp', async (req, res) => {
@@ -542,9 +632,13 @@ export async function createApp() {
   // 3. CONTENT CATALOG, NEXGUARD UPLOAD, REACTIONS, WATCHLIST & REVIEWS
   // =========================================================================
   app.get('/api/content', optionalAuth, async (req, res) => {
-    const { category, type, search, sort, kidsSafe, originalOnly, trending, featured } = req.query;
+    const { category, type, search, sort, kidsSafe, originalOnly, trending, featured, origin } = req.query;
     let sql = `SELECT * FROM content_items WHERE status = 'published' AND visibility = 'public'`;
     const params = [];
+    if (origin === 'official' || origin === 'community') {
+      params.push(String(origin));
+      sql += ` AND content_origin = $${params.length}`;
+    }
     if (category && category !== 'all') {
       params.push(String(category));
       sql += ` AND category_slug = $${params.length}`;
@@ -599,6 +693,9 @@ export async function createApp() {
       const declaredOriginal = req.body.nexguardDeclared === 'true' || req.body.nexguardDeclared === true || req.body.nexguardDeclared === 'on';
 
       if (!title) return res.status(400).json({ error: 'Title is required.' });
+      if (!req.user.email_verified && !req.user.phone_verified && req.user.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Please verify your account via OTP before uploading content.' });
+      }
       if (!declaredOriginal) {
         return res.status(400).json({ error: 'NexGuard™ Originality Declaration is required to prevent piracy.' });
       }
@@ -610,14 +707,33 @@ export async function createApp() {
       if (req.file) {
         const fileBuf = fs.readFileSync(req.file.path);
         contentHash = sha256(fileBuf);
-        const dup = await getOne('SELECT id, title FROM content_items WHERE content_hash = $1', [contentHash]);
-        if (dup) {
-          fs.unlinkSync(req.file.path);
-          return res.status(409).json({
-            error: `NexGuard™ duplicate detected: identical file already registered as "${dup.title}".`,
-          });
-        }
-        mediaUrl = `/uploads/${req.file.filename}`;
+      }
+
+      // Run NexGuard™ Automated Copyright Detector BEFORE saving/publishing
+      const [existingHashes, refFingerprints] = await Promise.all([
+        query('SELECT id, title, creator_name, content_hash FROM content_items WHERE content_hash != $1', ['']),
+        query('SELECT * FROM copyright_fingerprints'),
+      ]);
+      const detection = analyzeUploadRisk({
+        title,
+        description,
+        filename: req.file?.originalname || '',
+        contentHash,
+        existingHashes,
+        referenceFingerprints: refFingerprints,
+      });
+
+      if (detection.action === 'block') {
+        if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        return res.status(409).json({
+          error: `NexGuard™ Copyright Detector blocked this upload (risk ${detection.score}/100): ${detection.reasons.join('; ')}.`,
+          detection,
+        });
+      }
+
+      if (req.file) {
+        const stored = await storeUploadedFile(req.file);
+        mediaUrl = stored.url;
         if (req.file.mimetype.startsWith('image/') && !thumbUrl) thumbUrl = mediaUrl;
       }
 
@@ -625,7 +741,12 @@ export async function createApp() {
       if (!thumbUrl) thumbUrl = type === 'short' ? 'assets/images/reel-neon.jpg' : 'assets/images/creator-doc.jpg';
 
       const id = genId('cnt');
-      const autoApprove = req.user.is_verified || hasPermission(req.user.role, 'content:moderate');
+      const isOfficialStaff = ['admin', 'super_admin'].includes(req.user.role);
+      const requestedOfficial = req.body.contentOrigin === 'official';
+      const contentOrigin = (isOfficialStaff && requestedOfficial) ? 'official' : 'community';
+
+      // Auto-hold in pending queue whenever detector raises a claim_review warning!
+      const autoApprove = detection.action === 'allow' && (req.user.is_verified || isOfficialStaff);
       const status = autoApprove ? 'published' : 'pending';
 
       await run(
@@ -633,8 +754,8 @@ export async function createApp() {
           id, title, description, type, category_slug, subcategory, tags,
           thumbnail_url, media_url, duration_label, language, is_kids_safe,
           is_original, status, visibility, creator_id, creator_name,
-          nexguard_license, content_hash
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13,'public',$14,$15,$16,$17)`,
+          content_origin, risk_score, nexguard_license, content_hash
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13,'public',$14,$15,$16,$17,$18,$19)`,
         [
           id, title, description || 'Original creator upload on NexOra Global.',
           type, categorySlug, sanitizeText(req.body.subcategory || 'Original', 60),
@@ -643,17 +764,34 @@ export async function createApp() {
           sanitizeText(req.body.language || 'English', 32),
           req.body.isKidsSafe === 'true' || req.body.isKidsSafe === true ? 1 : 0,
           status, req.user.id, req.user.name,
-          'NexGuard™ Creator Original License', contentHash,
+          contentOrigin, detection.score,
+          contentOrigin === 'official' ? 'NexOra™ Official Studio Release' : 'NexGuard™ Creator Original License',
+          contentHash,
         ]
       );
+
+      let claimCreated = null;
+      if (detection.action === 'claim_review') {
+        const claimId = genId('clm');
+        await run(
+          `INSERT INTO copyright_claims (id, content_id, creator_id, claimant_name, claim_type, reason, risk_score, revenue_policy, status)
+           VALUES ($1,$2,$3,$4,'auto_detector',$5,$6,'hold','active')`,
+          [claimId, id, req.user.id, detection.matchedOwner || 'NexGuard™ Auto Detector', detection.reasons.join('; '), detection.score]
+        );
+        claimCreated = { id: claimId, riskScore: detection.score, reasons: detection.reasons };
+      }
 
       const created = await getOne('SELECT * FROM content_items WHERE id = $1', [id]);
       res.status(201).json({
         item: formatContent(created),
         moderationStatus: status,
-        message: status === 'published'
-          ? 'Published live with NexGuard™ Originality Shield!'
-          : 'Submitted! Waiting in Admin CMS moderation queue for approval.',
+        detection,
+        claimCreated,
+        message: claimCreated
+          ? `Held for NexGuard™ Claim Review (risk ${detection.score}/100). Revenue paused until cleared.`
+          : (status === 'published'
+            ? `Published live to ${contentOrigin === 'official' ? 'Official Originals' : 'Community'} with NexGuard™ Shield!`
+            : 'Submitted! Waiting in Admin CMS moderation queue for approval.'),
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -983,7 +1121,154 @@ export async function createApp() {
     res.json({ valid: true, code: coupon.code, discountPercent: Number(coupon.discount_percent) });
   });
 
+  function isValidLuhn(numStr) {
+    const digits = String(numStr || '').replace(/\D/g, '');
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0;
+    let alt = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let n = parseInt(digits[i], 10);
+      if (alt) { n *= 2; if (n > 9) n -= 9; }
+      sum += n;
+      alt = !alt;
+    }
+    return sum % 10 === 0;
+  }
+
+  function validatePaymentInput(method, details = {}, total = 0) {
+    if (total <= 0) return { ok: true, ref: 'FREE-PLAN' };
+    if (method === 'upi') {
+      const upiId = sanitizeText(details.upiId || '', 80);
+      if (!/^[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}$/.test(upiId)) {
+        return { ok: false, error: 'Enter a valid UPI ID (e.g. name@okaxis, name@ybl, name@paytm).' };
+      }
+      return { ok: true, ref: `UPI:${upiId}` };
+    }
+    if (method === 'card') {
+      const digits = String(details.cardNumber || '').replace(/\D/g, '');
+      const expiry = String(details.expiry || '').trim();
+      const cvv = String(details.cvv || '').trim();
+      const holder = sanitizeText(details.holderName || '', 80);
+      if (!holder) return { ok: false, error: 'Enter cardholder name.' };
+      if (!isValidLuhn(digits)) return { ok: false, error: 'Enter a valid card number.' };
+      if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)) return { ok: false, error: 'Enter valid expiry (MM/YY).' };
+      if (!/^\d{3,4}$/.test(cvv)) return { ok: false, error: 'Enter valid 3 or 4 digit CVV.' };
+      // NEVER store raw card number or CVV — only masked last4!
+      return { ok: true, ref: `CARD:****${digits.slice(-4)}` };
+    }
+    if (method === 'netbanking') {
+      const bank = sanitizeText(details.bank || '', 40);
+      if (!bank) return { ok: false, error: 'Select a bank for NetBanking.' };
+      return { ok: true, ref: `NB:${bank}` };
+    }
+    if (method === 'wallet') {
+      const wallet = sanitizeText(details.wallet || '', 40);
+      if (!wallet) return { ok: false, error: 'Select a wallet provider.' };
+      return { ok: true, ref: `WALLET:${wallet}` };
+    }
+    if (method === 'international') {
+      return { ok: true, ref: 'INTL:SANDBOX_PAY' };
+    }
+    return { ok: false, error: 'Select a valid payment method (UPI, Card, NetBanking, Wallet, or International).' };
+  }
+
+  app.post('/api/payments/checkout/initiate', requireAuth, async (req, res) => {
+    const plan = await getOne('SELECT * FROM subscription_plans WHERE id = $1 AND is_active = 1', [req.body.planId]);
+    if (!plan) return res.status(404).json({ error: 'Plan not found.' });
+    const currency = req.body.currency === 'USD' ? 'USD' : 'INR';
+    const subtotal = currency === 'USD' ? Number(plan.price_usd) : Number(plan.price_inr);
+    let discount = 0;
+    let appliedCode = '';
+    if (req.body.couponCode) {
+      const code = sanitizeText(req.body.couponCode, 40).toUpperCase();
+      const coupon = await getOne('SELECT * FROM coupons WHERE code = $1 AND is_active = 1', [code]);
+      if (!coupon || Number(coupon.used_count) >= Number(coupon.max_uses)) {
+        return res.status(400).json({ error: 'Invalid or expired promo coupon.' });
+      }
+      discount = Number((subtotal * (Number(coupon.discount_percent) / 100)).toFixed(2));
+      appliedCode = coupon.code;
+    }
+    const taxable = Math.max(0, Number((subtotal - discount).toFixed(2)));
+    const tax = currency === 'INR' && taxable > 0 ? Number((taxable * 0.18).toFixed(2)) : 0; // 18% GST in India
+    const total = Number((taxable + tax).toFixed(2));
+    const intentId = genId('pay');
+    await run(
+      `INSERT INTO payment_intents (id, user_id, kind, reference_id, subtotal, discount, tax, total, currency, coupon_code, status)
+       VALUES ($1,$2,'subscription',$3,$4,$5,$6,$7,$8,$9,'pending')`,
+      [intentId, req.user.id, plan.id, subtotal, discount, tax, total, currency, appliedCode]
+    );
+    const liveGateway = Boolean(
+      (currency === 'INR' && process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) ||
+      (currency === 'USD' && process.env.STRIPE_SECRET_KEY)
+    );
+    res.status(201).json({
+      intentId,
+      planName: plan.name,
+      currency,
+      subtotal,
+      discount,
+      tax,
+      total,
+      couponApplied: appliedCode || null,
+      sandboxMode: !liveGateway,
+      methods: ['upi', 'card', 'netbanking', 'wallet', 'international'],
+    });
+  });
+
+  app.post('/api/payments/checkout/confirm', requireAuth, async (req, res) => {
+    const intent = await getOne('SELECT * FROM payment_intents WHERE id = $1 AND user_id = $2', [req.body.intentId, req.user.id]);
+    if (!intent) return res.status(404).json({ error: 'Checkout session not found.' });
+    if (intent.status === 'confirmed') return res.status(409).json({ error: 'Payment already completed.' });
+    const method = sanitizeText(req.body.paymentMethod || '', 32).toLowerCase();
+    const check = validatePaymentInput(method, req.body.paymentDetails || {}, Number(intent.total));
+    if (!check.ok) return res.status(400).json({ error: check.error });
+
+    const plan = await getOne('SELECT * FROM subscription_plans WHERE id = $1', [intent.reference_id]);
+    if (!plan) return res.status(404).json({ error: 'Plan missing.' });
+
+    if (intent.coupon_code) {
+      await run('UPDATE coupons SET used_count = used_count + 1 WHERE code = $1', [intent.coupon_code]);
+    }
+    await run(
+      `UPDATE payment_intents SET payment_method=$1, payment_ref=$2, status='confirmed', updated_at=CURRENT_TIMESTAMP WHERE id=$3`,
+      [method || 'free', check.ref, intent.id]
+    );
+
+    const subId = genId('sub');
+    const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
+    await run(`UPDATE user_subscriptions SET status = 'cancelled' WHERE user_id = $1 AND status = 'active'`, [req.user.id]);
+    await run(
+      `INSERT INTO user_subscriptions (id, user_id, plan_id, status, auto_renew, expires_at) VALUES ($1,$2,$3,'active',1,$4)`,
+      [subId, req.user.id, plan.id, expiresAt]
+    );
+    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
+    const gateway = process.env.RAZORPAY_KEY_ID && intent.currency === 'INR'
+      ? 'razorpay'
+      : (process.env.STRIPE_SECRET_KEY && intent.currency === 'USD' ? 'stripe' : `sandbox_${method || 'free'}`);
+    await run(
+      `INSERT INTO transactions (id, user_id, kind, reference_id, amount, currency, coupon_code, gateway, status, invoice_number)
+       VALUES ($1,$2,'subscription',$3,$4,$5,$6,$7,'paid',$8)`,
+      [genId('txn'), req.user.id, subId, intent.total, intent.currency, intent.coupon_code, gateway, invoice]
+    );
+    res.status(201).json({
+      subscription: { id: subId, planId: plan.id, planName: plan.name, quality: plan.quality, expiresAt },
+      amountCharged: Number(intent.total),
+      tax: Number(intent.tax),
+      discount: Number(intent.discount),
+      currency: intent.currency,
+      paymentMethod: method || 'free',
+      paymentRef: check.ref,
+      couponApplied: intent.coupon_code || null,
+      invoiceNumber: invoice,
+      sandboxMode: gateway.startsWith('sandbox_'),
+    });
+  });
+
+  // Backwards-compatible guard: never allow silent unpaid subscribe without explicit paymentMethod!
   app.post('/api/payments/subscribe', requireAuth, async (req, res) => {
+    if (!req.body.paymentMethod) {
+      return res.status(400).json({ error: 'Use checkout flow and select a payment method (UPI, Card, NetBanking, or Wallet).' });
+    }
     const plan = await getOne('SELECT * FROM subscription_plans WHERE id = $1 AND is_active = 1', [req.body.planId]);
     if (!plan) return res.status(404).json({ error: 'Plan not found.' });
     const currency = req.body.currency === 'USD' ? 'USD' : 'INR';
@@ -998,6 +1283,8 @@ export async function createApp() {
         await run('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
       }
     }
+    const check = validatePaymentInput(req.body.paymentMethod, req.body.paymentDetails || {}, amount);
+    if (!check.ok) return res.status(400).json({ error: check.error });
     const subId = genId('sub');
     const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
     await run(`UPDATE user_subscriptions SET status = 'cancelled' WHERE user_id = $1 AND status = 'active'`, [req.user.id]);
@@ -1009,15 +1296,148 @@ export async function createApp() {
     await run(
       `INSERT INTO transactions (id, user_id, kind, reference_id, amount, currency, coupon_code, gateway, status, invoice_number)
        VALUES ($1,$2,'subscription',$3,$4,$5,$6,$7,'paid',$8)`,
-      [genId('txn'), req.user.id, subId, amount, currency, appliedCode, process.env.RAZORPAY_KEY_ID ? 'razorpay' : 'test_checkout', invoice]
+      [genId('txn'), req.user.id, subId, amount, currency, appliedCode, `sandbox_${req.body.paymentMethod}`, invoice]
     );
     res.status(201).json({
       subscription: { id: subId, planId: plan.id, planName: plan.name, quality: plan.quality, expiresAt },
       amountCharged: amount,
       currency,
+      paymentMethod: req.body.paymentMethod,
       couponApplied: appliedCode || null,
       invoiceNumber: invoice,
     });
+  });
+
+  // =========================================================================
+  // 6B. CREATOR MONETIZATION, PARTNER POLICY, PAYOUTS & PLAYLISTS
+  // =========================================================================
+  const MONETIZATION_POLICY = {
+    programName: 'NexOra Partner Program (NPP)',
+    version: '1.0',
+    tiers: [
+      {
+        id: 'tier1',
+        name: 'Tier 1 — Fan Funding & Live Events',
+        requirements: { followers: 500, originalUploads: 3, maxActiveStrikes: 0 },
+        benefits: ['Live Stream Super Chat & Gifts (70% creator share)', 'Ticketed Live Shows & Watch Parties (70% creator share)', 'Channel Memberships & Tip Jar'],
+      },
+      {
+        id: 'tier2',
+        name: 'Tier 2 — Full Ad Revenue Share',
+        requirements: { followers: 1000, watchHours: 4000, altShortsViews: 100000, maxActiveStrikes: 0, kycRequired: true },
+        benefits: ['55% Creator / 45% Platform on Long-Form Video Ads (est. ₹45–₹120 RPM)', '45% Creator Pool on Vertical Shorts Ads (est. ₹4–₹12 RPM)', 'All Tier 1 benefits + Verified Partner Badge + Priority Admin Review'],
+      },
+    ],
+    payoutRules: {
+      minimumThresholdInr: 1000,
+      minimumThresholdUsd: 15,
+      cycle: 'Monthly (Net-15: settled between the 15th and 21st of the following month)',
+      methods: ['UPI (India instant bank settlement)', 'Bank Transfer (NEFT / IMPS / RTGS)', 'PayPal / Stripe Connect (International)'],
+      taxNote: 'Creators must complete KYC (name & tax ID/PAN) before withdrawal. Applicable TDS/withholding taxes are deducted per local law.',
+    },
+    strictRules: [
+      '100% original or properly licensed content only — pirated clips, movie re-uploads, and uncredited TV/sports broadcasts are strictly ineligible.',
+      'Reused/spam/AI-slop mass uploads without original creative value do not qualify for ad revenue.',
+      '3-Strike Copyright Policy: 1st strike = warning & 30-day review; 2nd strike = monetization paused; 3rd strike = permanent Partner Program removal & channel suspension.',
+      'Artificial views, click-farms, or self-watching bots trigger immediate clawback and ban.',
+    ],
+  };
+
+  app.get('/api/monetization/policy', (_req, res) => {
+    res.json({ policy: MONETIZATION_POLICY });
+  });
+
+  app.get('/api/monetization/dashboard', requireAuth, async (req, res) => {
+    const [uploads, followers, appRow, strikes, payouts] = await Promise.all([
+      query('SELECT id, type, views_count, likes_count, status FROM content_items WHERE creator_id = $1', [req.user.id]),
+      getOne('SELECT COUNT(*) AS c FROM user_follows WHERE creator_id = $1', [req.user.id]),
+      getOne('SELECT * FROM monetization_applications WHERE user_id = $1', [req.user.id]),
+      query(`SELECT * FROM copyright_strikes WHERE user_id = $1 AND status = 'active'`, [req.user.id]),
+      query('SELECT * FROM payout_requests WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20', [req.user.id]),
+    ]);
+    const longViews = uploads.filter((u) => u.type !== 'short').reduce((s, u) => s + Number(u.views_count || 0), 0);
+    const shortViews = uploads.filter((u) => u.type === 'short').reduce((s, u) => s + Number(u.views_count || 0), 0);
+    const estWatchHours = Number(((longViews * 3.2) / 60).toFixed(1));
+    const estLongRev = Number(((longViews / 1000) * 62).toFixed(2));
+    const estShortRev = Number(((shortViews / 1000) * 6).toFixed(2));
+    const totalPendingPayout = payouts.filter((p) => p.status !== 'rejected').reduce((s, p) => s + Number(p.amount || 0), 0);
+    const availableBalanceInr = Math.max(0, Number((Number(req.user.wallet_balance_inr || 0) + estLongRev + estShortRev - totalPendingPayout).toFixed(2)));
+    res.json({
+      stats: {
+        followers: Number(followers?.c || 0),
+        originalUploads: uploads.length,
+        longViews,
+        shortViews,
+        estWatchHours,
+        activeStrikes: strikes.length,
+        estLongRevInr: estLongRev,
+        estShortRevInr: estShortRev,
+        availableBalanceInr,
+      },
+      application: appRow || null,
+      strikes,
+      payouts,
+      policy: MONETIZATION_POLICY,
+    });
+  });
+
+  app.post('/api/monetization/apply', requireAuth, async (req, res) => {
+    const kycName = sanitizeText(req.body.kycName, 120);
+    const panRaw = sanitizeText(req.body.kycPan || '', 20).toUpperCase();
+    const payoutMethod = ['upi', 'bank', 'paypal'].includes(req.body.payoutMethod) ? req.body.payoutMethod : 'upi';
+    const payoutDest = sanitizeText(req.body.payoutDestination, 160);
+    const tier = req.body.tier === 'tier2' ? 'tier2' : 'tier1';
+    if (!kycName || !payoutDest) {
+      return res.status(400).json({ error: 'Legal KYC name and payout destination (UPI/Bank/PayPal) are required.' });
+    }
+    const id = genId('mpp');
+    await run(
+      `INSERT INTO monetization_applications (id, user_id, tier, status, kyc_name, kyc_pan_last4, payout_method, payout_destination)
+       VALUES ($1,$2,$3,'pending',$4,$5,$6,$7)
+       ON CONFLICT (user_id) DO UPDATE SET tier=excluded.tier, status='pending', kyc_name=excluded.kyc_name,
+       kyc_pan_last4=excluded.kyc_pan_last4, payout_method=excluded.payout_method, payout_destination=excluded.payout_destination, updated_at=CURRENT_TIMESTAMP`,
+      [id, req.user.id, tier, kycName, panRaw.slice(-4), payoutMethod, payoutDest]
+    );
+    const appRow = await getOne('SELECT * FROM monetization_applications WHERE user_id = $1', [req.user.id]);
+    res.status(201).json({ application: appRow, message: 'Partner Program & KYC application submitted for Admin review.' });
+  });
+
+  app.post('/api/monetization/payout', requireAuth, async (req, res) => {
+    const amount = Number(req.body.amount || 0);
+    const payoutMethod = ['upi', 'bank', 'paypal'].includes(req.body.payoutMethod) ? req.body.payoutMethod : 'upi';
+    const payoutDest = sanitizeText(req.body.payoutDestination, 160);
+    const strikes = await getOne(`SELECT COUNT(*) AS c FROM copyright_strikes WHERE user_id = $1 AND status = 'active'`, [req.user.id]);
+    if (Number(strikes?.c || 0) > 0) {
+      return res.status(403).json({ error: 'Withdrawals are paused while active copyright strikes exist.' });
+    }
+    if (amount < 1000) {
+      return res.status(400).json({ error: 'Minimum payout threshold is ₹1,000 ($15 USD).' });
+    }
+    if (!payoutDest) return res.status(400).json({ error: 'Enter your UPI ID, bank account, or PayPal email.' });
+    const appRow = await getOne('SELECT status FROM monetization_applications WHERE user_id = $1', [req.user.id]);
+    if (!appRow || appRow.status !== 'approved') {
+      return res.status(403).json({ error: 'Approve your NexOra Partner Program & KYC application before requesting withdrawals.' });
+    }
+    const id = genId('pyo');
+    await run(
+      `INSERT INTO payout_requests (id, user_id, amount, currency, payout_method, payout_destination, status)
+       VALUES ($1,$2,$3,'INR',$4,$5,'pending')`,
+      [id, req.user.id, amount, payoutMethod, payoutDest]
+    );
+    res.status(201).json({ id, status: 'pending', message: 'Payout request queued for Admin Finance settlement (Net-15 cycle).' });
+  });
+
+  app.get('/api/playlists', requireAuth, async (req, res) => {
+    const rows = await query('SELECT * FROM channel_playlists WHERE user_id = $1 ORDER BY created_at DESC', [req.user.id]);
+    res.json({ playlists: rows.map((r) => ({ ...r, itemIds: typeof r.item_ids === 'string' ? safeJson(r.item_ids, []) : (r.item_ids || []) })) });
+  });
+
+  app.post('/api/playlists', requireAuth, async (req, res) => {
+    const title = sanitizeText(req.body.title, 120);
+    if (!title) return res.status(400).json({ error: 'Playlist title required.' });
+    const id = genId('ply');
+    await run('INSERT INTO channel_playlists (id, user_id, title, item_ids, is_public) VALUES ($1,$2,$3,$4,1)', [id, req.user.id, title, '[]']);
+    res.status(201).json({ id, title, itemIds: [] });
   });
 
   app.get('/api/payments/transactions', requireAuth, async (req, res) => {
@@ -1196,6 +1616,165 @@ export async function createApp() {
   app.get('/api/admin/transactions', requireAuth, requirePermission('finance:manage'), async (_req, res) => {
     const rows = await query('SELECT * FROM transactions ORDER BY created_at DESC LIMIT 100');
     res.json({ transactions: rows });
+  });
+
+  app.get('/api/admin/monetization', requireAuth, requirePermission('finance:manage'), async (_req, res) => {
+    const rows = await query(
+      `SELECT m.*, u.name AS user_name, u.email AS user_email FROM monetization_applications m
+       LEFT JOIN users u ON u.id = m.user_id ORDER BY m.created_at DESC LIMIT 100`
+    );
+    res.json({ applications: rows });
+  });
+
+  app.patch('/api/admin/monetization/:id', requireAuth, requirePermission('finance:manage'), async (req, res) => {
+    const status = ['approved', 'rejected', 'pending'].includes(req.body.status) ? req.body.status : 'approved';
+    await run(
+      'UPDATE monetization_applications SET status=$1, review_note=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$3',
+      [status, sanitizeText(req.body.reviewNote || '', 300), req.params.id]
+    );
+    await logAudit(req.user, 'monetization.review', 'monetization_app', req.params.id, { status }, req.ip);
+    res.json({ updated: true, status });
+  });
+
+  app.get('/api/admin/payouts', requireAuth, requirePermission('finance:manage'), async (_req, res) => {
+    const rows = await query(
+      `SELECT p.*, u.name AS user_name, u.email AS user_email FROM payout_requests p
+       LEFT JOIN users u ON u.id = p.user_id ORDER BY p.created_at DESC LIMIT 100`
+    );
+    res.json({ payouts: rows });
+  });
+
+  app.patch('/api/admin/payouts/:id', requireAuth, requirePermission('finance:manage'), async (req, res) => {
+    const status = ['approved', 'paid', 'rejected', 'pending'].includes(req.body.status) ? req.body.status : 'approved';
+    await run(
+      'UPDATE payout_requests SET status=$1, admin_note=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$3',
+      [status, sanitizeText(req.body.adminNote || '', 300), req.params.id]
+    );
+    await logAudit(req.user, 'payout.update', 'payout_request', req.params.id, { status }, req.ip);
+    res.json({ updated: true, status });
+  });
+
+  // Creator-facing Copyright & Claims status + Dispute submission
+  app.get('/api/copyright/my-status', requireAuth, async (req, res) => {
+    const [strikes, claims] = await Promise.all([
+      query('SELECT * FROM copyright_strikes WHERE user_id = $1 ORDER BY created_at DESC', [req.user.id]),
+      query(
+        `SELECT cl.*, ci.title AS content_title FROM copyright_claims cl
+         LEFT JOIN content_items ci ON ci.id = cl.content_id
+         WHERE cl.creator_id = $1 ORDER BY cl.created_at DESC`,
+        [req.user.id]
+      ),
+    ]);
+    const activeStrikes = strikes.filter((s) => s.status === 'active' && s.severity === 'strike').length;
+    res.json({
+      activeStrikes,
+      maxStrikes: 3,
+      monetizationPaused: activeStrikes >= 2,
+      strikes,
+      claims,
+    });
+  });
+
+  app.post('/api/copyright/scan', requireAuth, async (req, res) => {
+    const title = sanitizeText(req.body.title || '', 180);
+    const description = sanitizeText(req.body.description || '', 1200);
+    const [existingHashes, refFingerprints] = await Promise.all([
+      query('SELECT id, title, creator_name, content_hash FROM content_items WHERE content_hash != $1', ['']),
+      query('SELECT * FROM copyright_fingerprints'),
+    ]);
+    const detection = analyzeUploadRisk({ title, description, existingHashes, referenceFingerprints: refFingerprints });
+    res.json({ detection });
+  });
+
+  app.post('/api/copyright/claims/:id/dispute', requireAuth, async (req, res) => {
+    const note = sanitizeText(req.body.disputeNote, 600);
+    if (!note) return res.status(400).json({ error: 'Provide proof or license details for your dispute.' });
+    const claim = await getOne('SELECT * FROM copyright_claims WHERE id = $1 AND creator_id = $2', [req.params.id, req.user.id]);
+    if (!claim) return res.status(404).json({ error: 'Claim not found.' });
+    await run(`UPDATE copyright_claims SET status = 'disputed', dispute_note = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [note, claim.id]);
+    res.json({ disputed: true, message: 'Dispute submitted for manual NexGuard™ review.' });
+  });
+
+  // Admin Copyright Center (claims, strikes, reference fingerprints, auto-takedown, 3-strike suspend)
+  app.get('/api/admin/copyright', requireAuth, requirePermission('reports:manage'), async (_req, res) => {
+    const [claims, strikes, fingerprints] = await Promise.all([
+      query(`SELECT cl.*, ci.title AS content_title FROM copyright_claims cl LEFT JOIN content_items ci ON ci.id = cl.content_id ORDER BY cl.created_at DESC LIMIT 100`),
+      query(`SELECT st.*, u.name AS user_name, u.email AS user_email FROM copyright_strikes st LEFT JOIN users u ON u.id = st.user_id ORDER BY st.created_at DESC LIMIT 100`),
+      query('SELECT * FROM copyright_fingerprints ORDER BY created_at DESC LIMIT 100'),
+    ]);
+    res.json({ claims, strikes, fingerprints });
+  });
+
+  app.post('/api/admin/copyright/claims', requireAuth, requirePermission('content:moderate'), async (req, res) => {
+    const contentId = sanitizeText(req.body.contentId, 80);
+    const claimant = sanitizeText(req.body.claimantName || 'NexGuard™ Rights Partner', 120);
+    const reason = sanitizeText(req.body.reason, 400);
+    const revenuePolicy = ['hold', 'redirect_claimant', 'share'].includes(req.body.revenuePolicy) ? req.body.revenuePolicy : 'hold';
+    const item = await getOne('SELECT * FROM content_items WHERE id = $1', [contentId]);
+    if (!item) return res.status(404).json({ error: 'Content item not found.' });
+    const id = genId('clm');
+    await run(
+      `INSERT INTO copyright_claims (id, content_id, creator_id, claimant_name, claim_type, reason, risk_score, revenue_policy, status)
+       VALUES ($1,$2,$3,$4,'manual_claim',$5,60,$6,'active')`,
+      [id, contentId, item.creator_id || '', claimant, reason || 'Rights claim filed', revenuePolicy]
+    );
+    await logAudit(req.user, 'copyright.claim', 'content', contentId, { claimant, revenuePolicy }, req.ip);
+    res.status(201).json({ id, created: true });
+  });
+
+  app.patch('/api/admin/copyright/claims/:id', requireAuth, requirePermission('content:moderate'), async (req, res) => {
+    const status = ['active', 'released', 'escalated_strike'].includes(req.body.status) ? req.body.status : 'released';
+    const claim = await getOne('SELECT * FROM copyright_claims WHERE id = $1', [req.params.id]);
+    if (!claim) return res.status(404).json({ error: 'Claim not found.' });
+    await run('UPDATE copyright_claims SET status=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2', [status, claim.id]);
+    if (status === 'released') {
+      await run(`UPDATE content_items SET status = 'published' WHERE id = $1 AND status = 'pending'`, [claim.content_id]);
+    }
+    await logAudit(req.user, 'copyright.claim_update', 'claim', claim.id, { status }, req.ip);
+    res.json({ updated: true, status });
+  });
+
+  app.post('/api/admin/copyright/fingerprints', requireAuth, requirePermission('content:moderate'), async (req, res) => {
+    const title = sanitizeText(req.body.title, 180);
+    const ownerName = sanitizeText(req.body.ownerName, 120);
+    if (!title || !ownerName) return res.status(400).json({ error: 'Title and owner name required.' });
+    const id = genId('fp');
+    const policy = req.body.policy === 'block' ? 'block' : 'claim';
+    await run(
+      `INSERT INTO copyright_fingerprints (id, title, title_sig, owner_name, content_hash, policy) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, title, normalizeSignature(title), ownerName, sanitizeText(req.body.contentHash || '', 128), policy]
+    );
+    await logAudit(req.user, 'copyright.fingerprint_add', 'fingerprint', id, { title, policy }, req.ip);
+    res.status(201).json({ id, created: true });
+  });
+
+  app.post('/api/admin/strikes', requireAuth, requirePermission('content:moderate'), async (req, res) => {
+    const userId = sanitizeText(req.body.userId, 80);
+    const contentId = sanitizeText(req.body.contentId || '', 80);
+    const reason = sanitizeText(req.body.reason, 400);
+    if (!userId || !reason) return res.status(400).json({ error: 'userId and reason required.' });
+    const id = genId('stk');
+    const severity = req.body.severity === 'strike' ? 'strike' : 'warning';
+    await run(
+      `INSERT INTO copyright_strikes (id, user_id, content_id, reason, severity, status, issued_by)
+       VALUES ($1,$2,$3,$4,$5,'active',$6)`,
+      [id, userId, contentId, reason, severity, req.user.name]
+    );
+    // Formal strike immediately takes down the infringing content
+    if (severity === 'strike' && contentId) {
+      await run(`UPDATE content_items SET status = 'rejected', visibility = 'private' WHERE id = $1`, [contentId]);
+    }
+    // 3-Strike auto-suspension!
+    const countRow = await getOne(`SELECT COUNT(*) AS c FROM copyright_strikes WHERE user_id = $1 AND severity = 'strike' AND status = 'active'`, [userId]);
+    const activeStrikes = Number(countRow?.c || 0);
+    let autoSuspended = false;
+    if (activeStrikes >= 3) {
+      await run(`UPDATE users SET status = 'suspended' WHERE id = $1`, [userId]);
+      await run(`UPDATE user_sessions SET revoked = 1 WHERE user_id = $1`, [userId]);
+      autoSuspended = true;
+    }
+    await logAudit(req.user, 'copyright.strike', 'user', userId, { severity, contentId, activeStrikes, autoSuspended }, req.ip);
+    res.status(201).json({ id, activeStrikes, autoSuspended, created: true });
   });
 
   app.post('/api/admin/notifications/broadcast', requireAuth, requirePermission('notifications:broadcast'), async (req, res) => {

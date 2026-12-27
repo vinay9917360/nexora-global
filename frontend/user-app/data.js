@@ -1,6 +1,6 @@
 window.NEXORA_SEED = {
   brand: 'NexOra Global',
-  apkUrl: 'https://github.com/vinay9917360/nexora-global/raw/downloads/NexOra-Global-v1.0.0.apk',
+  apkUrl: 'https://github.com/vinay9917360/nexora-global/raw/downloads/NexOra-Global-v2.0.0.apk',
   announcement: 'Welcome to NexOra Global v1.0 — 100% original cinema, multi-cam live sports, vertical Reels & live shows. Use code NEXORA50 for 50% off VIP!',
   categories: [
     { slug: 'all', name: 'All' },
@@ -24,7 +24,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/hero-cinema.mp4',
       durationLabel: '02:14:00', language: 'English / Hindi', ageRating: 'U/A 13+',
       isKidsSafe: false, isOriginal: true, isFeatured: true, isTrending: true, isLive: false,
-      qualityBadge: '4K Dolby', creatorId: 'usr_studio', creatorName: 'NexOra Studios',
+      qualityBadge: '4K Dolby', creatorId: 'usr_studio', creatorName: 'NexOra Studios', contentOrigin: 'official',
       nexguardLicense: 'NexGuard™ Original License', viewsCount: 1842900, likesCount: 142300, ratingAvg: 4.9,
     },
     {
@@ -37,7 +37,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/series-thriller.mp4',
       durationLabel: 'S1 • 6 Eps', language: 'Hindi / English', ageRating: 'U/A 16+',
       isKidsSafe: false, isOriginal: true, isFeatured: true, isTrending: true, isLive: false,
-      qualityBadge: '4K HDR', creatorId: 'usr_studio', creatorName: 'NexOra Studios',
+      qualityBadge: '4K HDR', creatorId: 'usr_studio', creatorName: 'NexOra Studios', contentOrigin: 'official',
       nexguardLicense: 'NexGuard™ Original License', viewsCount: 964500, likesCount: 88200, ratingAvg: 4.8,
     },
     {
@@ -50,7 +50,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/live-sports.mp4',
       durationLabel: 'LIVE', language: 'Multi-Audio', ageRating: 'U',
       isKidsSafe: true, isOriginal: true, isFeatured: true, isTrending: true, isLive: true,
-      qualityBadge: '1080p60', creatorId: 'usr_sports', creatorName: 'Nova Sports Desk',
+      qualityBadge: '1080p60', creatorId: 'usr_sports', creatorName: 'Nova Sports Desk', contentOrigin: 'official',
       nexguardLicense: 'NexGuard™ Broadcast Rights', viewsCount: 428100, likesCount: 51900, ratingAvg: 4.9,
     },
     {
@@ -63,7 +63,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/kids-toon.mp4',
       durationLabel: '00:22:00', language: 'Hindi / English / Tamil', ageRating: 'U',
       isKidsSafe: true, isOriginal: true, isFeatured: false, isTrending: true, isLive: false,
-      qualityBadge: 'HD Family', creatorId: 'usr_kids', creatorName: 'Lumo Kids Studio',
+      qualityBadge: 'HD Family', creatorId: 'usr_kids', creatorName: 'Lumo Kids Studio', contentOrigin: 'official',
       nexguardLicense: 'NexGuard™ Original License', viewsCount: 721400, likesCount: 94100, ratingAvg: 4.9,
     },
     {
@@ -76,7 +76,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/live-concert.mp4',
       durationLabel: '01:48:00', language: 'Live Stereo', ageRating: 'U/A 13+',
       isKidsSafe: false, isOriginal: true, isFeatured: true, isTrending: true, isLive: true,
-      qualityBadge: '4K Atmos', creatorId: 'usr_arjun', creatorName: 'Arjun Mehta',
+      qualityBadge: '4K Atmos', creatorId: 'usr_arjun', creatorName: 'Arjun Mehta', contentOrigin: 'official',
       nexguardLicense: 'NexGuard™ Event License', viewsCount: 312800, likesCount: 41600, ratingAvg: 4.8,
     },
     {
@@ -89,7 +89,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/creator-doc.mp4',
       durationLabel: '00:18:40', language: 'English / Hindi', ageRating: 'U',
       isKidsSafe: true, isOriginal: true, isFeatured: false, isTrending: false, isLive: false,
-      qualityBadge: '4K HDR', creatorId: 'usr_maya', creatorName: 'Maya Rao',
+      qualityBadge: '4K HDR', creatorId: 'usr_maya', creatorName: 'Maya Rao', contentOrigin: 'community',
       nexguardLicense: 'NexGuard™ Creator Original', viewsCount: 289300, likesCount: 37400, ratingAvg: 4.8,
     },
     {
@@ -102,7 +102,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/comedy-stage.mp4',
       durationLabel: '00:54:15', language: 'Hinglish', ageRating: 'U/A 16+',
       isKidsSafe: false, isOriginal: true, isFeatured: false, isTrending: true, isLive: false,
-      qualityBadge: 'Full HD', creatorId: 'usr_arjun', creatorName: 'Arjun Mehta',
+      qualityBadge: 'Full HD', creatorId: 'usr_arjun', creatorName: 'Arjun Mehta', contentOrigin: 'community',
       nexguardLicense: 'NexGuard™ Original License', viewsCount: 540200, likesCount: 62100, ratingAvg: 4.7,
     },
     {
@@ -115,7 +115,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/reel-neon.mp4',
       durationLabel: '00:06', language: 'Instrumental', ageRating: 'U',
       isKidsSafe: true, isOriginal: true, isFeatured: false, isTrending: true, isLive: false,
-      qualityBadge: 'Vertical HD', creatorId: 'usr_maya', creatorName: 'Maya Rao',
+      qualityBadge: 'Vertical HD', creatorId: 'usr_maya', creatorName: 'Maya Rao', contentOrigin: 'community',
       nexguardLicense: 'NexGuard™ Creator Original', viewsCount: 682000, likesCount: 91200, ratingAvg: 4.9,
     },
     {
@@ -128,7 +128,7 @@ window.NEXORA_SEED = {
       mediaUrl: 'assets/videos/reel-sky.mp4',
       durationLabel: '00:06', language: 'Instrumental', ageRating: 'U',
       isKidsSafe: true, isOriginal: true, isFeatured: false, isTrending: true, isLive: false,
-      qualityBadge: 'Vertical 4K', creatorId: 'usr_maya', creatorName: 'Maya Rao',
+      qualityBadge: 'Vertical 4K', creatorId: 'usr_maya', creatorName: 'Maya Rao', contentOrigin: 'community',
       nexguardLicense: 'NexGuard™ Creator Original', viewsCount: 491500, likesCount: 73800, ratingAvg: 4.8,
     },
   ],

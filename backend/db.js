@@ -405,6 +405,96 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   ip_address TEXT DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS payment_intents (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  reference_id TEXT NOT NULL,
+  subtotal REAL NOT NULL,
+  discount REAL NOT NULL DEFAULT 0,
+  tax REAL NOT NULL DEFAULT 0,
+  total REAL NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  coupon_code TEXT DEFAULT '',
+  payment_method TEXT DEFAULT '',
+  payment_ref TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS monetization_applications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT UNIQUE NOT NULL,
+  tier TEXT NOT NULL DEFAULT 'tier1',
+  status TEXT NOT NULL DEFAULT 'pending',
+  kyc_name TEXT DEFAULT '',
+  kyc_pan_last4 TEXT DEFAULT '',
+  payout_method TEXT NOT NULL DEFAULT 'upi',
+  payout_destination TEXT NOT NULL DEFAULT '',
+  review_note TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS payout_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  amount REAL NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  payout_method TEXT NOT NULL DEFAULT 'upi',
+  payout_destination TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  admin_note TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS copyright_strikes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  content_id TEXT DEFAULT '',
+  reason TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'warning',
+  status TEXT NOT NULL DEFAULT 'active',
+  issued_by TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS channel_playlists (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  item_ids TEXT NOT NULL DEFAULT '[]',
+  is_public INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS copyright_claims (
+  id TEXT PRIMARY KEY,
+  content_id TEXT NOT NULL,
+  creator_id TEXT DEFAULT '',
+  claimant_name TEXT NOT NULL,
+  claim_type TEXT NOT NULL DEFAULT 'auto_detector',
+  reason TEXT NOT NULL,
+  risk_score INTEGER NOT NULL DEFAULT 0,
+  revenue_policy TEXT NOT NULL DEFAULT 'hold',
+  status TEXT NOT NULL DEFAULT 'active',
+  dispute_note TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS copyright_fingerprints (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  title_sig TEXT DEFAULT '',
+  owner_name TEXT NOT NULL,
+  content_hash TEXT DEFAULT '',
+  policy TEXT NOT NULL DEFAULT 'claim',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 export async function initDb() {
@@ -417,7 +507,8 @@ export async function initDb() {
     });
     const schemaSql = fs.readFileSync(path.join(ROOT, 'database', 'schema.sql'), 'utf8');
     await pgPool.query(schemaSql);
-    console.log('[NexOra DB] Connected to PostgreSQL and ensured 31-table schema.');
+    await pgPool.query(`ALTER TABLE content_items ADD COLUMN IF NOT EXISTS content_origin VARCHAR(24) NOT NULL DEFAULT 'community'`).catch(() => {});
+    console.log('[NexOra DB] Connected to PostgreSQL and ensured full schema.');
     return;
   }
 
@@ -431,8 +522,11 @@ export async function initDb() {
   sqliteDb.exec('PRAGMA journal_mode = WAL;');
   sqliteDb.exec('PRAGMA foreign_keys = OFF;');
   sqliteDb.exec(SQLITE_SCHEMA);
+  // Safe column migration for pre-existing local SQLite databases
+  try { sqliteDb.exec(`ALTER TABLE content_items ADD COLUMN content_origin TEXT NOT NULL DEFAULT 'community'`); } catch { /* already exists */ }
+  try { sqliteDb.exec(`ALTER TABLE content_items ADD COLUMN risk_score INTEGER NOT NULL DEFAULT 0`); } catch { /* already exists */ }
   if (process.env.NODE_ENV !== 'test') {
-    console.log(`[NexOra DB] Connected to embedded SQLite (${dbPath}) with 31-table schema.`);
+    console.log(`[NexOra DB] Connected to embedded SQLite (${dbPath}).`);
   }
 }
 

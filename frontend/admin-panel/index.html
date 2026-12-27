@@ -64,8 +64,10 @@
       <button class="s-btn" data-sec="content">Content CMS</button>
       <button class="s-btn" data-sec="users">Users &amp; Roles</button>
       <button class="s-btn" data-sec="reports">Moderation Queue</button>
+      <button class="s-btn" data-sec="copyright">Copyright Center</button>
       <button class="s-btn" data-sec="live">Live Kill-Switch</button>
       <button class="s-btn" data-sec="finance">Coupons &amp; Finance</button>
+      <button class="s-btn" data-sec="monetization">Partner &amp; Payouts</button>
       <button class="s-btn" data-sec="ads">Ad Campaigns</button>
       <button class="s-btn" data-sec="support">Support Tickets</button>
       <button class="s-btn" data-sec="flags">Flags &amp; Broadcast</button>
@@ -141,6 +143,16 @@
           body.innerHTML = `<h2>Moderation &amp; Anti-Piracy Reports</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>Reason</th><th>Target</th><th>Details</th><th>Status</th><th>Action</th></tr></thead><tbody>
             ${reports.map(r => `<tr><td>${esc(r.reason)}</td><td>${esc(r.target_type)}:${esc(r.target_id)}</td><td>${esc(r.details)}</td><td><span class="pill">${esc(r.status)}</span></td><td><button class="btn-ok btn-sm" data-rres="${esc(r.id)}">Resolve</button></td></tr>`).join('')}
           </tbody></table></div>`;
+        } else if (sec === 'copyright') {
+          const { claims, strikes, fingerprints } = await api('/api/admin/copyright');
+          body.innerHTML = `<h2>NexGuard™ Copyright Center</h2>
+            <div class="card" style="margin-top:14px"><h3>Auto-Detected &amp; Manual Claims (${claims.length})</h3><table><thead><tr><th>Content</th><th>Claimant</th><th>Risk</th><th>Policy</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+              ${claims.map(c=>`<tr><td>${esc(c.content_title||c.content_id)}<div class="muted">${esc(c.reason)}</div></td><td>${esc(c.claimant_name)}</td><td><strong>${c.risk_score}/100</strong></td><td>${esc(c.revenue_policy)}</td><td><span class="pill">${esc(c.status)}</span></td><td style="display:flex;gap:5px"><button class="btn-ok btn-sm" data-clm="${esc(c.id)}" data-val="released">Release</button><button class="btn-danger btn-sm" data-clm="${esc(c.id)}" data-val="escalated_strike">Escalate</button></td></tr>`).join('')||'<tr><td colspan="6" class="muted">No active copyright claims.</td></tr>'}
+            </tbody></table></div>
+            <div class="grid-2" style="margin-top:16px">
+              <form id="fpForm" class="card"><h3>Add Reference Fingerprint (Auto-Detect)</h3><label>Protected Title</label><input name="title" required placeholder="Original Movie / Song Title"/><label>Rights Owner</label><input name="ownerName" required placeholder="Studio / Label Name"/><label>Policy</label><select name="policy"><option value="claim">Claim &amp; Hold Revenue</option><option value="block">Block Upload Immediately</option></select><label>Optional SHA-256 Hash</label><input name="contentHash" placeholder="64-char hex fingerprint"/><button class="btn-primary btn-sm" style="margin-top:12px">Register Fingerprint</button></form>
+              <div class="card"><h3>Active Strikes (${strikes.length}) — 3 Strikes Auto-Suspend</h3><table><tbody>${strikes.map(s=>`<tr><td>${esc(s.user_name||s.user_id)}</td><td>${esc(s.severity)}</td><td>${esc(s.reason)}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">No strikes issued.</td></tr>'}</tbody></table></div>
+            </div>`;
         } else if (sec === 'live') {
           const { streams } = await api('/api/live');
           body.innerHTML = `<h2>Active Live Streams &amp; Kill-Switch</h2><div class="card" style="margin-top:14px"><table><thead><tr><th>Title</th><th>Host</th><th>Viewers</th><th>Status</th><th>Control</th></tr></thead><tbody>
@@ -154,6 +166,16 @@
             </form>
             <div class="card"><h3>Recent Transactions</h3><table><thead><tr><th>Invoice</th><th>Kind</th><th>Amount</th></tr></thead><tbody>${transactions.map(t=>`<tr><td>${esc(t.invoice_number)}</td><td>${esc(t.kind)}</td><td>${esc(t.currency)} ${t.amount}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">No transactions yet.</td></tr>'}</tbody></table></div>
           </div>`;
+        } else if (sec === 'monetization') {
+          const [{ applications }, { payouts }] = await Promise.all([api('/api/admin/monetization'), api('/api/admin/payouts')]);
+          body.innerHTML = `<h2>Partner Program, KYC &amp; Creator Payouts</h2>
+            <div class="card" style="margin-top:14px"><h3>Partner Applications &amp; KYC</h3><table><thead><tr><th>Creator</th><th>Tier</th><th>Payout Method</th><th>PAN (Last 4)</th><th>Status</th><th>Action</th></tr></thead><tbody>
+              ${applications.map(a=>`<tr><td>${esc(a.kyc_name||a.user_name)}<div class="muted">${esc(a.user_email||'')}</div></td><td>${esc(a.tier)}</td><td>${esc(a.payout_method)}: ${esc(a.payout_destination)}</td><td>••••${esc(a.kyc_pan_last4)}</td><td><span class="pill">${esc(a.status)}</span></td><td style="display:flex;gap:5px"><button class="btn-ok btn-sm" data-mapp="${esc(a.id)}" data-val="approved">Approve</button><button class="btn-danger btn-sm" data-mapp="${esc(a.id)}" data-val="rejected">Reject</button></td></tr>`).join('')||'<tr><td colspan="6" class="muted">No partner applications yet.</td></tr>'}
+            </tbody></table></div>
+            <div class="card" style="margin-top:16px"><h3>Creator Withdrawal Requests (Net-15)</h3><table><thead><tr><th>Creator</th><th>Amount</th><th>Method</th><th>Status</th><th>Action</th></tr></thead><tbody>
+              ${payouts.map(p=>`<tr><td>${esc(p.user_name||p.user_id)}</td><td><strong>${esc(p.currency)} ${p.amount}</strong></td><td>${esc(p.payout_method)}: ${esc(p.payout_destination)}</td><td><span class="pill">${esc(p.status)}</span></td><td style="display:flex;gap:5px"><button class="btn-ok btn-sm" data-payout="${esc(p.id)}" data-val="paid">Mark Paid</button><button class="btn-danger btn-sm" data-payout="${esc(p.id)}" data-val="rejected">Reject</button></td></tr>`).join('')||'<tr><td colspan="5" class="muted">No payout requests yet.</td></tr>'}
+            </tbody></table></div>
+            <form id="strikeForm" class="card" style="margin-top:16px"><h3>Issue NexGuard Copyright Strike</h3><label>Target User ID</label><input name="userId" required placeholder="usr_..."/><label>Severity</label><select name="severity"><option value="warning">Warning</option><option value="strike">Formal Strike (pauses payouts)</option></select><label>Reason</label><input name="reason" required placeholder="Unlicensed audio / copyrighted clip"/><button class="btn-danger btn-sm" style="margin-top:12px">Issue Strike</button></form>`;
         } else if (sec === 'ads') {
           const { ads } = await api('/api/admin/ads');
           body.innerHTML = `<h2>Ad Campaigns</h2><div class="grid-2" style="margin-top:14px">
@@ -223,6 +245,9 @@
         else if (e.target.dataset.kill) { await api(`/api/admin/live/${e.target.dataset.kill}/kill`, { method:'POST', body:JSON.stringify({ reason:'Stopped by Admin' }) }); toast('Live stream killed'); loadSection(); }
         else if (e.target.dataset.tres) { await api(`/api/admin/tickets/${e.target.dataset.tres}`, { method:'PATCH', body:JSON.stringify({ status:'resolved', agentReply:'Resolved by support team.' }) }); toast('Ticket resolved'); loadSection(); }
         else if (e.target.dataset.flag) { await api(`/api/admin/feature-flags/${e.target.dataset.flag}`, { method:'PATCH', body:JSON.stringify({ enabled:e.target.dataset.val==='true' }) }); toast('Feature flag updated'); loadSection(); }
+        else if (e.target.dataset.mapp) { await api(`/api/admin/monetization/${e.target.dataset.mapp}`, { method:'PATCH', body:JSON.stringify({ status:e.target.dataset.val }) }); toast('Application updated'); loadSection(); }
+        else if (e.target.dataset.payout) { await api(`/api/admin/payouts/${e.target.dataset.payout}`, { method:'PATCH', body:JSON.stringify({ status:e.target.dataset.val }) }); toast('Payout status updated'); loadSection(); }
+        else if (e.target.dataset.clm) { await api(`/api/admin/copyright/claims/${e.target.dataset.clm}`, { method:'PATCH', body:JSON.stringify({ status:e.target.dataset.val }) }); toast('Claim updated'); loadSection(); }
         else if (e.target.id === 'exportCsvBtn') {
           const csv = await api('/api/admin/analytics/export');
           const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type:'text/csv' })); a.download = 'nexora-analytics.csv'; a.click();
@@ -241,6 +266,8 @@
         else if (e.target.id === 'adForm') { await api('/api/admin/ads', { method:'POST', body:JSON.stringify({ title:fd.get('title'), advertiser:fd.get('advertiser'), budgetInr:Number(fd.get('budgetInr')) }) }); toast('Ad launched'); loadSection(); }
         else if (e.target.id === 'broadcastForm') { await api('/api/admin/notifications/broadcast', { method:'POST', body:JSON.stringify({ title:fd.get('title'), message:fd.get('message') }) }); toast('Notification broadcast sent'); e.target.reset(); }
         else if (e.target.id === 'staffForm') { await api('/api/super-admin/staff', { method:'POST', body:JSON.stringify(Object.fromEntries(fd)) }); toast('Staff account provisioned'); loadSection(); }
+        else if (e.target.id === 'strikeForm') { await api('/api/admin/strikes', { method:'POST', body:JSON.stringify(Object.fromEntries(fd)) }); toast('Strike issued & logged'); e.target.reset(); }
+        else if (e.target.id === 'fpForm') { await api('/api/admin/copyright/fingerprints', { method:'POST', body:JSON.stringify(Object.fromEntries(fd)) }); toast('Reference fingerprint registered'); loadSection(); }
       } catch (err) { toast(err.message); }
     });
 

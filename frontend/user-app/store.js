@@ -1,11 +1,11 @@
-/* NexOra Global — Dual-Mode Persistence Store
- * Automatically connects to the live Express/PostgreSQL/SQLite REST API when reachable.
- * Gracefully persists everything locally (localStorage + IndexedDB for real video/photo blobs)
- * when running statically on GitHub Pages, Netlify, or offline inside the Android APK.
+/* NexOra Global — Dual-Mode Persistence Store v2.0
+ * Enforces mandatory OTP verification, auth-gated uploads/posts/shows/checkout,
+ * multi-method checkout (UPI/Card/NetBanking/Wallet/International),
+ * creator monetization policy + KYC + payout requests, and real IndexedDB media persistence.
  */
 (function () {
-  const LS_KEY = 'nexora_state_v1';
-  const IDB_NAME = 'nexora_media_v1';
+  const LS_KEY = 'nexora_state_v2';
+  const IDB_NAME = 'nexora_media_v2';
   const IDB_STORE = 'blobs';
 
   function openMediaDb() {
@@ -37,47 +37,48 @@
         req.onsuccess = () => resolve(req.result ? URL.createObjectURL(req.result) : null);
         req.onerror = () => resolve(null);
       });
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
 
   function defaultLocalState() {
     return {
       user: null,
       token: null,
+      accounts: {}, // email -> { name, email, phone, passwordHash, verified, otp }
       apiBase: window.NEXORA_API_BASE || '',
       onboarded: false,
       interests: [],
       kidsSafe: false,
       originalOnly: false,
+      languageFilter: 'All',
       currency: 'INR',
       watchlist: ['cnt_aether'],
       history: ['cnt_aether', 'cnt_nova_league'],
       likedContent: [],
       likedPosts: [],
+      savedPosts: [],
       following: ['usr_studio'],
-      blocked: [],
       customContent: [],
       customPosts: [],
+      customStories: [],
       customShows: [],
+      playlists: [{ id: 'ply_favs', title: 'My NexOra Favorites', itemIds: ['cnt_aether', 'cnt_observatory'] }],
       comments: JSON.parse(JSON.stringify(window.NEXORA_SEED.comments)),
-      reviews: {},
       dms: {
-        usr_studio: [
-          { from: 'them', author: 'NexOra Studios', text: 'Welcome to NexOra Global! Need help featuring your original video or Reel?', ts: Date.now() - 3600000 },
-        ],
+        usr_studio: [{ from: 'them', author: 'NexOra Studios', text: 'Welcome! Sign in & verify OTP to publish originals or apply for monetization.', ts: Date.now() - 3600000 }],
       },
       tickets: [],
       transactions: [],
       subscription: null,
       supportTickets: [],
       reports: [],
+      monetizationApp: null,
+      payouts: [],
       notifications: JSON.parse(JSON.stringify(window.NEXORA_SEED.notifications)),
       offlineIds: [],
       sportsChat: [
-        { author: 'Aarav', text: 'That SpiderCam angle is unreal!!' },
-        { author: 'Priya', text: 'Who else is watching on the phone browser with zero download?' },
+        { author: 'Aarav', text: 'SpiderCam angle + live tactical board is 🔥' },
+        { author: 'Priya', text: 'Loving the smooth 1080p stream!' },
       ],
     };
   }
@@ -88,40 +89,57 @@
     if (raw) state = { ...state, ...JSON.parse(raw) };
   } catch { /* ignore */ }
 
-  let mode = 'local'; // 'api' | 'local'
+  let mode = 'local';
   let resolvedApi = '';
+  let capabilities = { googleOAuth: false, facebookOAuth: false, liveRazorpay: false, liveStripe: false, storageDriver: 'local' };
 
   function persist() {
-    try {
-      localStorage.setItem(LS_KEY, JSON.stringify(state));
-    } catch { /* quota fallback */ }
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch { /* quota */ }
+  }
+
+  function isValidLuhn(numStr) {
+    const digits = String(numStr || '').replace(/\D/g, '');
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0, alt = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let n = parseInt(digits[i], 10);
+      if (alt) { n *= 2; if (n > 9) n -= 9; }
+      sum += n;
+      alt = !alt;
+    }
+    return sum % 10 === 0;
+  }
+
+  function simpleHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16);
   }
 
   async function detectBackend() {
     const candidates = [];
     if (state.apiBase) candidates.push(state.apiBase.replace(/\/$/, ''));
-    if (window.location.protocol.startsWith('http') && !window.location.hostname.endsWith('github.io') && !window.location.hostname.endsWith('netlify.app')) {
+    if (window.location.protocol.startsWith('http') && !window.location.hostname.endsWith('github.io') && !window.location.hostname.endsWith('netlify.app') && !window.NexOraEnv?.isNative) {
       candidates.push('');
     }
     for (const base of candidates) {
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 1600);
-        const res = await fetch(`${base}/api/health`, { signal: ctrl.signal });
+        const res = await fetch(`${base}/api/config/public`, { signal: ctrl.signal });
         clearTimeout(timer);
         if (res.ok) {
           const data = await res.json();
-          if (data?.status === 'ok') {
-            mode = 'api';
-            resolvedApi = base;
-            return { mode, apiBase: resolvedApi, health: data };
-          }
+          mode = 'api';
+          resolvedApi = base;
+          capabilities = data.capabilities || capabilities;
+          return { mode, apiBase: resolvedApi, capabilities };
         }
-      } catch { /* fallback to local */ }
+      } catch { /* fallback */ }
     }
     mode = 'local';
     resolvedApi = '';
-    return { mode: 'local', apiBase: '' };
+    return { mode: 'local', apiBase: '', capabilities };
   }
 
   async function apiFetch(path, opts = {}) {
@@ -132,248 +150,106 @@
     }
     const res = await fetch(`${resolvedApi}${path}`, { ...opts, headers });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.payload = data;
+      err.status = res.status;
+      throw err;
+    }
     return data;
   }
 
-  async function getAllContent() {
-    if (mode === 'api') {
-      try {
-        const data = await apiFetch('/api/content');
-        return data.items || [];
-      } catch { /* fall through */ }
-    }
-    const hydratedCustom = [];
-    for (const item of state.customContent) {
-      const copy = { ...item };
-      if (item.blobKey) {
-        const url = await loadBlobUrl(item.blobKey);
-        if (url) {
-          copy.mediaUrl = url;
-          if (item.isImage) copy.thumbnailUrl = url;
-        }
-      }
-      hydratedCustom.push(copy);
-    }
-    return [...hydratedCustom, ...window.NEXORA_SEED.content];
-  }
-
-  async function getPosts() {
-    if (mode === 'api') {
-      try {
-        const data = await apiFetch('/api/social/posts');
-        return data.posts || [];
-      } catch { /* fall through */ }
-    }
-    const custom = [];
-    for (const p of state.customPosts) {
-      const copy = { ...p };
-      if (p.blobKey) {
-        const url = await loadBlobUrl(p.blobKey);
-        if (url) copy.media_url = url;
-      }
-      custom.push(copy);
-    }
-    return [...custom, ...window.NEXORA_SEED.posts];
-  }
-
-  async function getShows() {
-    if (mode === 'api') {
-      try {
-        const data = await apiFetch('/api/shows');
-        return data.shows || [];
-      } catch { /* fall through */ }
-    }
-    return [...state.customShows, ...window.NEXORA_SEED.shows];
-  }
-
-  async function uploadMedia({ title, description, type, categorySlug, file, isKidsSafe, nexguardDeclared }) {
-    if (!nexguardDeclared) throw new Error('Please confirm the NexGuard™ Originality Declaration.');
-    if (mode === 'api') {
-      if (!state.token) throw new Error('Please sign in first to publish to the cloud server.');
-      const fd = new FormData();
-      fd.append('title', title);
-      fd.append('description', description);
-      fd.append('type', type);
-      fd.append('categorySlug', categorySlug);
-      fd.append('isKidsSafe', String(Boolean(isKidsSafe)));
-      fd.append('nexguardDeclared', 'true');
-      if (file) fd.append('media', file);
-      return await apiFetch('/api/content/upload', { method: 'POST', body: fd });
-    }
-    const id = `cnt_usr_${Date.now().toString(36)}`;
-    let blobKey = null;
-    let isImage = false;
-    let mediaUrl = type === 'short' ? 'assets/videos/reel-neon.mp4' : 'assets/videos/creator-doc.mp4';
-    let thumbnailUrl = type === 'short' ? 'assets/images/reel-neon.jpg' : 'assets/images/creator-doc.jpg';
-    if (file) {
-      blobKey = `blob_${id}`;
-      await saveBlob(blobKey, file);
-      isImage = file.type.startsWith('image/');
-      const url = URL.createObjectURL(file);
-      mediaUrl = url;
-      if (isImage) thumbnailUrl = url;
-    }
-    const item = {
-      id, title, description: description || 'Original creator upload published on NexOra.',
-      type, categorySlug: categorySlug || (type === 'short' ? 'shorts' : 'creators'),
-      subcategory: 'Original', tags: ['original', 'creator'],
-      thumbnailUrl, mediaUrl, blobKey, isImage,
-      durationLabel: isImage ? 'PHOTO' : 'USER HD',
-      language: 'Original', ageRating: isKidsSafe ? 'U' : 'U/A 13+',
-      isKidsSafe: Boolean(isKidsSafe), isOriginal: true, isFeatured: false, isTrending: true, isLive: false,
-      qualityBadge: 'Original HD', creatorId: state.user?.id || 'local_creator',
-      creatorName: state.user?.name || 'You (Creator)',
-      nexguardLicense: 'NexGuard™ Original License',
-      viewsCount: 1, likesCount: 0, ratingAvg: 5.0, isUserUpload: true,
-    };
-    state.customContent.unshift({ ...item, mediaUrl: isImage ? '' : item.mediaUrl, thumbnailUrl: isImage ? '' : item.thumbnailUrl });
-    persist();
-    return { item, moderationStatus: 'published', message: 'Published! Saved persistently with NexGuard™ Originality Shield.' };
-  }
-
-  async function addPost({ caption, file }) {
-    if (mode === 'api' && state.token) {
-      return await apiFetch('/api/social/posts', { method: 'POST', body: JSON.stringify({ caption }) });
-    }
-    const id = `pst_${Date.now().toString(36)}`;
-    let blobKey = null;
-    let media_url = 'assets/images/hero-cinema.jpg';
-    if (file) {
-      blobKey = `blob_${id}`;
-      await saveBlob(blobKey, file);
-      media_url = URL.createObjectURL(file);
-    }
-    const tags = (caption.match(/#([a-zA-Z0-9_]+)/g) || []).map((t) => t.slice(1));
-    const post = {
-      id, author_name: state.user?.name || 'You (Creator)',
-      author_handle: state.user?.handle || 'nexora_member',
-      caption, media_url: blobKey ? '' : media_url, blobKey,
-      hashtags: tags, likes_count: 0, nexguardVerified: true,
-    };
-    state.customPosts.unshift(post);
-    persist();
-    return { post: { ...post, media_url } };
-  }
-
-  async function createShow({ title, description, category, venue, scheduledAt, priceInr, capacity }) {
-    if (mode === 'api' && state.token) {
-      return await apiFetch('/api/shows', {
-        method: 'POST',
-        body: JSON.stringify({ title, description, category, venue, scheduledAt, priceInr, priceUsd: Number((priceInr / 84).toFixed(2)), capacity }),
-      });
-    }
-    const show = {
-      id: `shw_${Date.now().toString(36)}`,
-      title, description: description || 'Original live show hosted on NexOra.',
-      category: category || 'Watch Party',
-      host_name: state.user?.name || 'You (Organizer)',
-      venue: venue || 'Global Virtual Arena',
-      banner_url: 'assets/images/live-concert.jpg',
-      scheduled_at: scheduledAt || new Date(Date.now() + 3 * 86400000).toISOString(),
-      price_inr: Number(priceInr || 0),
-      price_usd: Number((Number(priceInr || 0) / 84).toFixed(2)),
-      capacity: Number(capacity || 300), sold_count: 1,
-    };
-    state.customShows.unshift(show);
-    persist();
-    return { show };
-  }
-
-  async function bookShow(show, quantity = 1) {
-    if (mode === 'api' && state.token) {
-      return await apiFetch(`/api/shows/${show.id}/book`, {
-        method: 'POST',
-        body: JSON.stringify({ quantity, currency: state.currency }),
-      });
-    }
-    const unit = state.currency === 'USD' ? Number(show.price_usd) : Number(show.price_inr);
-    const amountPaid = Number((unit * quantity).toFixed(2));
-    const passCode = `NXR-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const ticket = {
-      id: `tkt_${Date.now().toString(36)}`,
-      showId: show.id, showTitle: show.title, venue: show.venue,
-      scheduledAt: show.scheduled_at, passCode, quantity, amountPaid,
-      currency: state.currency, qrSvg: window.generateNexOraQrSvg(passCode),
-    };
-    state.tickets.unshift(ticket);
-    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
-    state.transactions.unshift({
-      invoice, kind: 'Event Ticket', label: `${show.title} (×${quantity})`,
-      amount: amountPaid, currency: state.currency, date: new Date().toLocaleDateString(),
-    });
-    persist();
-    return { ticket, invoiceNumber: invoice };
-  }
-
-  async function subscribe(plan, couponCode = '') {
-    if (mode === 'api' && state.token) {
-      const res = await apiFetch('/api/payments/subscribe', {
-        method: 'POST',
-        body: JSON.stringify({ planId: plan.id, currency: state.currency, couponCode }),
-      });
-      state.subscription = res.subscription;
-      persist();
-      return res;
-    }
-    let amount = state.currency === 'USD' ? Number(plan.price_usd) : Number(plan.price_inr);
-    const cleanCode = String(couponCode || '').trim().toUpperCase();
-    let applied = null;
-    if (cleanCode && window.NEXORA_SEED.coupons[cleanCode]) {
-      amount = Number((amount * (1 - window.NEXORA_SEED.coupons[cleanCode] / 100)).toFixed(2));
-      applied = cleanCode;
-    }
-    const sub = { planId: plan.id, planName: plan.name, quality: plan.quality, expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() };
-    state.subscription = sub;
-    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
-    state.transactions.unshift({
-      invoice, kind: 'Subscription', label: `${plan.name}${applied ? ` (${applied})` : ''}`,
-      amount, currency: state.currency, date: new Date().toLocaleDateString(),
-    });
-    persist();
-    return { subscription: sub, amountCharged: amount, currency: state.currency, couponApplied: applied, invoiceNumber: invoice };
-  }
-
+  // ---- AUTH (Mandatory OTP before login session!) ----
   async function register({ name, email, phone, password }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error('Enter a valid name and email address.');
+    if (!password || String(password).length < 8) throw new Error('Password must be at least 8 characters.');
+
     if (mode === 'api') {
-      const data = await apiFetch('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({ name, email, phone, password }),
-      });
+      return await apiFetch('/api/auth/register', { method: 'POST', body: JSON.stringify({ name, email: cleanEmail, phone, password }) });
+    }
+    if (state.accounts[cleanEmail]) throw new Error('Account already exists. Please Sign In.');
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    state.accounts[cleanEmail] = {
+      id: `usr_${Date.now().toString(36)}`,
+      name: name.trim(),
+      email: cleanEmail,
+      phone: phone || '',
+      handle: cleanEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '').toLowerCase(),
+      passwordHash: simpleHash(`nx:${password}`),
+      verified: false,
+      otp,
+      otpExpires: Date.now() + 10 * 60 * 1000,
+    };
+    persist();
+    // NO session issued yet! User MUST verify OTP first!
+    return {
+      otpRequired: true,
+      email: cleanEmail,
+      otpHint: otp,
+      message: 'Account created! Enter the 6-digit OTP code to verify & sign in.',
+    };
+  }
+
+  async function verifyOtp({ email, code }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanCode = String(code || '').trim();
+    if (mode === 'api') {
+      const data = await apiFetch('/api/auth/verify-otp', { method: 'POST', body: JSON.stringify({ email: cleanEmail, code: cleanCode }) });
       state.user = data.user;
       state.token = data.token;
       persist();
       return data;
     }
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const acc = state.accounts[cleanEmail];
+    if (!acc) throw new Error('No pending account found for this email.');
+    if (Date.now() > acc.otpExpires) throw new Error('OTP expired. Tap Resend OTP.');
+    if (acc.otp !== cleanCode) throw new Error('Invalid 6-digit OTP code. Please try again.');
+    acc.verified = true;
+    acc.otp = null;
     state.user = {
-      id: `usr_${Date.now().toString(36)}`,
-      name, email, phone: phone || '',
-      handle: email.split('@')[0].replace(/[^a-z0-9_]/gi, '').toLowerCase(),
-      isVerified: false, mfaEnabled: false, role: 'creator',
+      id: acc.id, name: acc.name, email: acc.email, phone: acc.phone,
+      handle: acc.handle, isVerified: true, role: 'creator',
     };
+    state.token = `local_${acc.id}`;
     persist();
-    return { user: state.user, otpRequired: true, otpHint: otp, message: 'Account created! Verify using the 6-digit OTP code.' };
+    return { verified: true, user: state.user };
+  }
+
+  async function resendOtp(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (mode === 'api') {
+      return await apiFetch('/api/auth/resend-otp', { method: 'POST', body: JSON.stringify({ email: cleanEmail }) });
+    }
+    const acc = state.accounts[cleanEmail];
+    if (!acc) throw new Error('Account not found.');
+    acc.otp = String(Math.floor(100000 + Math.random() * 900000));
+    acc.otpExpires = Date.now() + 10 * 60 * 1000;
+    persist();
+    return { sent: true, otpHint: acc.otp };
   }
 
   async function login({ email, password }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
     if (mode === 'api') {
-      const data = await apiFetch('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-      if (data.token) {
-        state.user = data.user;
-        state.token = data.token;
-        persist();
-      }
+      const data = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ email: cleanEmail, password }) });
+      if (data.token) { state.user = data.user; state.token = data.token; persist(); }
       return data;
     }
-    state.user = state.user || {
-      id: `usr_${Date.now().toString(36)}`,
-      name: email.split('@')[0], email, handle: email.split('@')[0],
-      isVerified: true, role: 'creator',
-    };
+    const acc = state.accounts[cleanEmail];
+    if (!acc || acc.passwordHash !== simpleHash(`nx:${password}`)) {
+      throw new Error('Invalid email or password.');
+    }
+    if (!acc.verified) {
+      acc.otp = String(Math.floor(100000 + Math.random() * 900000));
+      acc.otpExpires = Date.now() + 10 * 60 * 1000;
+      persist();
+      const err = new Error('OTP verification required before signing in.');
+      err.payload = { otpRequired: true, email: cleanEmail, otpHint: acc.otp };
+      throw err;
+    }
+    state.user = { id: acc.id, name: acc.name, email: acc.email, phone: acc.phone, handle: acc.handle, isVerified: true, role: 'creator' };
+    state.token = `local_${acc.id}`;
     persist();
     return { user: state.user };
   }
@@ -387,44 +263,267 @@
     persist();
   }
 
-  async function submitTicket({ subject, message, priority }) {
+  // ---- CONTENT, STORIES, POSTS, SHOWS ----
+  async function getAllContent() {
     if (mode === 'api') {
-      return await apiFetch('/api/support/tickets', { method: 'POST', body: JSON.stringify({ subject, message, priority }) });
+      try { return (await apiFetch('/api/content')).items || []; } catch { /* fall through */ }
     }
-    const t = { id: `sup_${Date.now().toString(36)}`, subject, message, priority, status: 'open', createdAt: new Date().toLocaleString() };
-    state.supportTickets.unshift(t);
+    const hydrated = [];
+    for (const item of state.customContent) {
+      const copy = { ...item };
+      if (item.blobKey) {
+        const url = await loadBlobUrl(item.blobKey);
+        if (url) { copy.mediaUrl = url; if (item.isImage) copy.thumbnailUrl = url; }
+      }
+      hydrated.push(copy);
+    }
+    return [...hydrated, ...window.NEXORA_SEED.content];
+  }
+
+  async function getPosts() {
+    if (mode === 'api') {
+      try { return (await apiFetch('/api/social/posts')).posts || []; } catch { /* fall through */ }
+    }
+    const custom = [];
+    for (const p of state.customPosts) {
+      const copy = { ...p };
+      if (p.blobKey) { const url = await loadBlobUrl(p.blobKey); if (url) copy.media_url = url; }
+      custom.push(copy);
+    }
+    return [...custom, ...window.NEXORA_SEED.posts];
+  }
+
+  async function getStories() {
+    const custom = [];
+    for (const s of state.customStories) {
+      const copy = { ...s };
+      if (s.blobKey) { const url = await loadBlobUrl(s.blobKey); if (url) copy.mediaUrl = url; }
+      custom.push(copy);
+    }
+    return [...custom, ...window.NEXORA_SEED.stories];
+  }
+
+  async function getShows() {
+    if (mode === 'api') {
+      try { return (await apiFetch('/api/shows')).shows || []; } catch { /* fall through */ }
+    }
+    return [...state.customShows, ...window.NEXORA_SEED.shows];
+  }
+
+  async function uploadMedia({ title, description, type, categorySlug, file, isKidsSafe, nexguardDeclared }) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (!nexguardDeclared) throw new Error('Please accept the NexGuard™ Originality Declaration.');
+    if (mode === 'api') {
+      const fd = new FormData();
+      fd.append('title', title); fd.append('description', description); fd.append('type', type);
+      fd.append('categorySlug', categorySlug); fd.append('isKidsSafe', String(Boolean(isKidsSafe)));
+      fd.append('nexguardDeclared', 'true');
+      if (file) fd.append('media', file);
+      return await apiFetch('/api/content/upload', { method: 'POST', body: fd });
+    }
+    const id = `cnt_usr_${Date.now().toString(36)}`;
+    let blobKey = null, isImage = false;
+    let mediaUrl = type === 'short' ? 'assets/videos/reel-neon.mp4' : 'assets/videos/creator-doc.mp4';
+    let thumbnailUrl = type === 'short' ? 'assets/images/reel-neon.jpg' : 'assets/images/creator-doc.jpg';
+    if (file) {
+      blobKey = `blob_${id}`; await saveBlob(blobKey, file);
+      isImage = file.type.startsWith('image/');
+      const url = URL.createObjectURL(file);
+      mediaUrl = url; if (isImage) thumbnailUrl = url;
+    }
+    const item = {
+      id, title, description: description || 'Original creator upload on NexOra.',
+      type, categorySlug: categorySlug || (type === 'short' ? 'shorts' : 'creators'),
+      tags: ['original', 'creator'], thumbnailUrl, mediaUrl, blobKey, isImage,
+      durationLabel: isImage ? 'PHOTO' : 'HD', language: 'Original', ageRating: isKidsSafe ? 'U' : 'U/A 13+',
+      isKidsSafe: Boolean(isKidsSafe), isOriginal: true, isFeatured: false, isTrending: true, isLive: false,
+      qualityBadge: 'Original HD', creatorId: state.user.id, creatorName: state.user.name,
+      nexguardLicense: 'NexGuard™ Verified Upload', viewsCount: 1, likesCount: 0, ratingAvg: 5.0, isUserUpload: true,
+    };
+    state.customContent.unshift({ ...item, mediaUrl: isImage ? '' : item.mediaUrl, thumbnailUrl: isImage ? '' : item.thumbnailUrl });
     persist();
-    return t;
+    return { item, message: 'Published to your channel with NexGuard™ Originality Shield!' };
+  }
+
+  async function addPost({ caption, file }) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (mode === 'api') return await apiFetch('/api/social/posts', { method: 'POST', body: JSON.stringify({ caption }) });
+    const id = `pst_${Date.now().toString(36)}`;
+    let blobKey = null, media_url = 'assets/images/hero-cinema.jpg';
+    if (file) { blobKey = `blob_${id}`; await saveBlob(blobKey, file); media_url = URL.createObjectURL(file); }
+    const tags = (caption.match(/#([a-zA-Z0-9_]+)/g) || []).map((t) => t.slice(1));
+    const post = { id, author_name: state.user.name, author_handle: state.user.handle, caption, media_url: blobKey ? '' : media_url, blobKey, hashtags: tags, likes_count: 0, nexguardVerified: true };
+    state.customPosts.unshift(post); persist();
+    return { post: { ...post, media_url } };
+  }
+
+  async function addStory({ caption, file }) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    const id = `str_${Date.now().toString(36)}`;
+    let blobKey = null, mediaUrl = 'assets/images/reel-neon.jpg';
+    if (file) { blobKey = `blob_${id}`; await saveBlob(blobKey, file); mediaUrl = URL.createObjectURL(file); }
+    state.customStories.unshift({ id, author: state.user.name, caption: caption || 'My Story', mediaUrl: blobKey ? '' : mediaUrl, blobKey });
+    persist();
+  }
+
+  async function createShow({ title, description, category, venue, priceInr, capacity }) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (mode === 'api') {
+      return await apiFetch('/api/shows', { method: 'POST', body: JSON.stringify({ title, description, category, venue, priceInr, priceUsd: Number((priceInr / 84).toFixed(2)), capacity }) });
+    }
+    const show = {
+      id: `shw_${Date.now().toString(36)}`, title, description: description || 'Live show on NexOra.',
+      category: category || 'Watch Party', host_name: state.user.name, venue: venue || 'Global Virtual Arena',
+      banner_url: 'assets/images/live-concert.jpg', scheduled_at: new Date(Date.now() + 3 * 86400000).toISOString(),
+      price_inr: Number(priceInr || 0), price_usd: Number((Number(priceInr || 0) / 84).toFixed(2)),
+      capacity: Number(capacity || 300), sold_count: 1,
+    };
+    state.customShows.unshift(show); persist();
+    return { show };
+  }
+
+  // ---- 2-STEP MULTI-METHOD CHECKOUT ----
+  async function initiateCheckout(plan, couponCode = '') {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (mode === 'api') {
+      return await apiFetch('/api/payments/checkout/initiate', {
+        method: 'POST',
+        body: JSON.stringify({ planId: plan.id, currency: state.currency, couponCode }),
+      });
+    }
+    const subtotal = state.currency === 'USD' ? Number(plan.price_usd) : Number(plan.price_inr);
+    const code = String(couponCode || '').trim().toUpperCase();
+    let discount = 0, applied = null;
+    if (code) {
+      const pct = window.NEXORA_SEED.coupons[code];
+      if (!pct) throw new Error('Invalid coupon code. Try NEXORA50 or GLOBAL25.');
+      discount = Number((subtotal * (pct / 100)).toFixed(2));
+      applied = code;
+    }
+    const taxable = Math.max(0, Number((subtotal - discount).toFixed(2)));
+    const tax = state.currency === 'INR' && taxable > 0 ? Number((taxable * 0.18).toFixed(2)) : 0;
+    const total = Number((taxable + tax).toFixed(2));
+    return {
+      intentId: `pay_${Date.now().toString(36)}`,
+      planId: plan.id, planName: plan.name, quality: plan.quality,
+      currency: state.currency, subtotal, discount, tax, total,
+      couponApplied: applied, sandboxMode: true,
+    };
+  }
+
+  async function confirmCheckout(intent, paymentMethod, paymentDetails) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (mode === 'api') {
+      const res = await apiFetch('/api/payments/checkout/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ intentId: intent.intentId, paymentMethod, paymentDetails }),
+      });
+      state.subscription = res.subscription;
+      state.transactions.unshift({
+        invoice: res.invoiceNumber, kind: 'Subscription', label: `${res.subscription.planName} (${paymentMethod.toUpperCase()})`,
+        amount: res.amountCharged, currency: res.currency, date: new Date().toLocaleDateString(),
+      });
+      persist();
+      return res;
+    }
+    // Validate payment details strictly before confirming!
+    let ref = 'FREE';
+    if (intent.total > 0) {
+      if (paymentMethod === 'upi') {
+        const upi = String(paymentDetails.upiId || '').trim();
+        if (!/^[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}$/.test(upi)) throw new Error('Enter a valid UPI ID (e.g. yourname@okaxis).');
+        ref = `UPI:${upi}`;
+      } else if (paymentMethod === 'card') {
+        const digits = String(paymentDetails.cardNumber || '').replace(/\D/g, '');
+        if (!paymentDetails.holderName) throw new Error('Enter cardholder name.');
+        if (!isValidLuhn(digits)) throw new Error('Enter a valid card number.');
+        if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(String(paymentDetails.expiry || '').trim())) throw new Error('Enter expiry as MM/YY.');
+        if (!/^\d{3,4}$/.test(String(paymentDetails.cvv || '').trim())) throw new Error('Enter 3 or 4 digit CVV.');
+        ref = `CARD:****${digits.slice(-4)}`;
+      } else if (paymentMethod === 'netbanking') {
+        if (!paymentDetails.bank) throw new Error('Select a bank.');
+        ref = `NB:${paymentDetails.bank}`;
+      } else if (paymentMethod === 'wallet') {
+        if (!paymentDetails.wallet) throw new Error('Select a wallet.');
+        ref = `WALLET:${paymentDetails.wallet}`;
+      } else {
+        ref = 'INTL:SANDBOX';
+      }
+    }
+    const sub = { planId: intent.planId, planName: intent.planName, quality: intent.quality, expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() };
+    state.subscription = sub;
+    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
+    state.transactions.unshift({
+      invoice, kind: 'Subscription', label: `${intent.planName} · ${ref}${intent.couponApplied ? ` (${intent.couponApplied})` : ''}`,
+      amount: intent.total, currency: intent.currency, date: new Date().toLocaleDateString(),
+    });
+    persist();
+    return { subscription: sub, amountCharged: intent.total, currency: intent.currency, tax: intent.tax, paymentRef: ref, invoiceNumber: invoice, sandboxMode: true };
+  }
+
+  async function bookShow(show, quantity = 1) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (mode === 'api') {
+      return await apiFetch(`/api/shows/${show.id}/book`, { method: 'POST', body: JSON.stringify({ quantity, currency: state.currency }) });
+    }
+    const unit = state.currency === 'USD' ? Number(show.price_usd) : Number(show.price_inr);
+    const amountPaid = Number((unit * quantity).toFixed(2));
+    const passCode = `NXR-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const ticket = { id: `tkt_${Date.now().toString(36)}`, showId: show.id, showTitle: show.title, venue: show.venue, scheduledAt: show.scheduled_at, passCode, quantity, amountPaid, currency: state.currency, qrSvg: window.generateNexOraQrSvg(passCode) };
+    state.tickets.unshift(ticket);
+    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
+    state.transactions.unshift({ invoice, kind: 'Event Ticket', label: `${show.title} (×${quantity})`, amount: amountPaid, currency: state.currency, date: new Date().toLocaleDateString() });
+    persist();
+    return { ticket, invoiceNumber: invoice };
+  }
+
+  async function applyMonetization({ kycName, kycPan, tier, payoutMethod, payoutDestination }) {
+    if (!state.user) throw new Error('AUTH_REQUIRED');
+    if (mode === 'api') {
+      return await apiFetch('/api/monetization/apply', { method: 'POST', body: JSON.stringify({ kycName, kycPan, tier, payoutMethod, payoutDestination }) });
+    }
+    state.monetizationApp = { tier, status: 'pending', kyc_name: kycName, kyc_pan_last4: String(kycPan || '').slice(-4), payout_method: payoutMethod, payout_destination: payoutDestination, created_at: new Date().toLocaleDateString() };
+    persist();
+    return { application: state.monetizationApp, message: 'Partner Program & KYC application submitted for Admin review!' };
+  }
+
+  async function submitTicket({ subject, message, priority }) {
+    if (mode === 'api') return await apiFetch('/api/support/tickets', { method: 'POST', body: JSON.stringify({ subject, message, priority }) });
+    const t = { id: `sup_${Date.now().toString(36)}`, subject, message, priority, status: 'open', createdAt: new Date().toLocaleString() };
+    state.supportTickets.unshift(t); persist(); return t;
   }
 
   async function submitReport({ targetType, targetId, reason, details }) {
-    if (mode === 'api') {
-      return await apiFetch('/api/reports', { method: 'POST', body: JSON.stringify({ targetType, targetId, reason, details }) });
-    }
+    if (mode === 'api') return await apiFetch('/api/reports', { method: 'POST', body: JSON.stringify({ targetType, targetId, reason, details }) });
     const r = { id: `rpt_${Date.now().toString(36)}`, targetType, targetId, reason, details, status: 'open', createdAt: new Date().toLocaleString() };
-    state.reports.unshift(r);
-    persist();
-    return r;
+    state.reports.unshift(r); persist(); return r;
   }
 
   window.NexOraStore = {
     getState: () => state,
     getMode: () => mode,
     getApiBase: () => resolvedApi,
+    getCapabilities: () => capabilities,
     persist,
     detectBackend,
     apiFetch,
+    register,
+    verifyOtp,
+    resendOtp,
+    login,
+    logout,
     getAllContent,
     getPosts,
+    getStories,
     getShows,
     uploadMedia,
     addPost,
+    addStory,
     createShow,
+    initiateCheckout,
+    confirmCheckout,
     bookShow,
-    subscribe,
-    register,
-    login,
-    logout,
+    applyMonetization,
     submitTicket,
     submitReport,
     toggleWatchlist(id) {
@@ -454,17 +553,24 @@
       if (mode === 'api') apiFetch(`/api/content/${id}/view`, { method: 'POST', body: '{}' }).catch(() => {});
     },
     addComment(contentId, body) {
-      const c = { id: `c_${Date.now()}`, author_name: state.user?.name || 'Guest Viewer', body, created_at: 'Just now' };
+      if (!state.user) throw new Error('AUTH_REQUIRED');
+      const c = { id: `c_${Date.now()}`, author_name: state.user.name, body, created_at: 'Just now' };
       state.comments[contentId] = [c, ...(state.comments[contentId] || [])];
       persist();
       if (mode === 'api' && state.token) apiFetch(`/api/content/${contentId}/comments`, { method: 'POST', body: JSON.stringify({ body }) }).catch(() => {});
       return c;
     },
     addDm(peerId, text) {
+      if (!state.user) throw new Error('AUTH_REQUIRED');
       state.dms[peerId] = state.dms[peerId] || [];
-      state.dms[peerId].push({ from: 'me', author: state.user?.name || 'You', text, ts: Date.now() });
+      state.dms[peerId].push({ from: 'me', author: state.user.name, text, ts: Date.now() });
       persist();
       if (mode === 'api' && state.token) apiFetch(`/api/messages/${peerId}`, { method: 'POST', body: JSON.stringify({ body: text }) }).catch(() => {});
+    },
+    createPlaylist(title) {
+      if (!title) return;
+      state.playlists.unshift({ id: `ply_${Date.now().toString(36)}`, title, itemIds: [] });
+      persist();
     },
   };
 })();

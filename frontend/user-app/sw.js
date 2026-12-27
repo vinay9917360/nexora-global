@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nexora-pwa-v2';
+const CACHE_NAME = 'nexora-pwa-v4';
 const APP_SHELL = [
   './',
   './index.html',

@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS content_items (
   quality_badge VARCHAR(24) DEFAULT '4K HDR',
   creator_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   creator_name VARCHAR(120) NOT NULL DEFAULT 'NexOra Studios',
+  content_origin VARCHAR(24) NOT NULL DEFAULT 'community', -- official | community
+  risk_score INT NOT NULL DEFAULT 0,
   nexguard_license VARCHAR(120) NOT NULL DEFAULT 'NexGuard Original',
   content_hash VARCHAR(128) DEFAULT '',
   views_count INT NOT NULL DEFAULT 0,
@@ -380,6 +382,96 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   target_id TEXT DEFAULT '',
   details JSONB NOT NULL DEFAULT '{}'::jsonb,
   ip_address VARCHAR(64) DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS payment_intents (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind VARCHAR(32) NOT NULL, -- subscription | ticket | wallet_topup
+  reference_id TEXT NOT NULL,
+  subtotal NUMERIC(12,2) NOT NULL,
+  discount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  tax NUMERIC(12,2) NOT NULL DEFAULT 0,
+  total NUMERIC(12,2) NOT NULL,
+  currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+  coupon_code VARCHAR(40) DEFAULT '',
+  payment_method VARCHAR(32) DEFAULT '',
+  payment_ref VARCHAR(120) DEFAULT '',
+  status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | confirmed | failed
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS monetization_applications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tier VARCHAR(32) NOT NULL DEFAULT 'tier1', -- tier1 | tier2
+  status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | approved | rejected
+  kyc_name VARCHAR(120) DEFAULT '',
+  kyc_pan_last4 VARCHAR(8) DEFAULT '',
+  payout_method VARCHAR(24) NOT NULL DEFAULT 'upi', -- upi | bank | paypal
+  payout_destination VARCHAR(160) NOT NULL DEFAULT '',
+  review_note TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS payout_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount NUMERIC(12,2) NOT NULL,
+  currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+  payout_method VARCHAR(24) NOT NULL DEFAULT 'upi',
+  payout_destination VARCHAR(160) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | approved | paid | rejected
+  admin_note TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS copyright_strikes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  content_id TEXT DEFAULT '',
+  reason TEXT NOT NULL,
+  severity VARCHAR(24) NOT NULL DEFAULT 'warning', -- warning | strike
+  status VARCHAR(24) NOT NULL DEFAULT 'active', -- active | expired | appealed
+  issued_by TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS channel_playlists (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title VARCHAR(140) NOT NULL,
+  item_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  is_public BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS copyright_claims (
+  id TEXT PRIMARY KEY,
+  content_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+  creator_id TEXT DEFAULT '',
+  claimant_name VARCHAR(120) NOT NULL,
+  claim_type VARCHAR(32) NOT NULL DEFAULT 'auto_detector', -- auto_detector | manual_claim | dispute
+  reason TEXT NOT NULL,
+  risk_score INT NOT NULL DEFAULT 0,
+  revenue_policy VARCHAR(32) NOT NULL DEFAULT 'hold', -- hold | redirect_claimant | share
+  status VARCHAR(24) NOT NULL DEFAULT 'active', -- active | disputed | released | escalated_strike
+  dispute_note TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS copyright_fingerprints (
+  id TEXT PRIMARY KEY,
+  title VARCHAR(200) NOT NULL,
+  title_sig TEXT DEFAULT '',
+  owner_name VARCHAR(120) NOT NULL,
+  content_hash VARCHAR(128) DEFAULT '',
+  policy VARCHAR(24) NOT NULL DEFAULT 'claim', -- claim | block
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
