@@ -142,20 +142,53 @@
   // =========================================================================
   // AUTH MODAL: Sign In | Create Account | MANDATORY OTP | Forgot Password
   // =========================================================================
+  const EMAIL_DOMAIN_FIXES = {
+    'gmqil.com': 'gmail.com',
+    'gmial.com': 'gmail.com',
+    'gamil.com': 'gmail.com',
+    'gmaill.com': 'gmail.com',
+    'gnail.com': 'gmail.com',
+    'gmil.com': 'gmail.com',
+    'yaho.com': 'yahoo.com',
+    'yahooo.com': 'yahoo.com',
+    'hotmal.com': 'hotmail.com',
+    'outlok.com': 'outlook.com',
+  };
+
+  function suggestEmailFix(val) {
+    const clean = String(val || '').trim().toLowerCase();
+    const parts = clean.split('@');
+    if (parts.length !== 2) return null;
+    const fixed = EMAIL_DOMAIN_FIXES[parts[1]];
+    return fixed ? `${parts[0]}@${fixed}` : null;
+  }
+
+  function showAuthAlert(msg, isInfo = false) {
+    const box = document.getElementById('authAlert');
+    if (box) {
+      box.textContent = msg;
+      box.className = `inline-alert${isInfo ? ' info' : ''}`;
+      box.classList.remove('hidden');
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else {
+      toast(msg);
+    }
+  }
+
   function openAuthModal(view = 'login') {
-    const caps = Store.getCapabilities();
     const note = authReturnNote ? `<div class="check-row" style="margin-top:0"><span>🔒 ${esc(authReturnNote)}</span></div>` : '';
     if (view === 'otp') {
       openModal('Verify Your Account (OTP Required)', `
-        <p class="muted" style="font-size:0.84rem;margin-bottom:10px">We generated a 6-digit verification OTP for <strong>${esc(pendingOtpEmail)}</strong>. Login is blocked until verification completes.</p>
-        ${pendingOtpHint ? `<div class="summary-box" style="border-color:var(--mag)"><strong>Test / Local OTP Code:</strong> <span style="font-size:1.2rem;letter-spacing:0.18em;color:#ff9bc5;font-weight:900">${esc(pendingOtpHint)}</span><div class="muted" style="font-size:0.72rem;margin-top:3px">Connect SMTP / Twilio SMS in server <code>.env</code> for live email/SMS delivery.</div></div>` : ''}
+        <div id="authAlert" class="inline-alert hidden" role="alert"></div>
+        <p class="muted" style="font-size:0.84rem;margin-bottom:10px">Enter the 6-digit verification OTP for <strong>${esc(pendingOtpEmail)}</strong>. Login stays locked until verified.</p>
+        ${pendingOtpHint ? `<div class="summary-box" style="border-color:var(--mag)"><strong>Offline Test Mode OTP:</strong> <span style="font-size:1.25rem;letter-spacing:0.18em;color:#ff9bc5;font-weight:900">${esc(pendingOtpHint)}</span><div class="muted" style="font-size:0.72rem;margin-top:4px">Real Email/SMS OTP delivery turns on once your cloud server and email/SMS provider are connected.</div></div>` : ''}
         <form id="otpForm">
-          <div class="field"><label>6-Digit OTP Code</label><input name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="Enter 6-digit code" required style="font-size:1.2rem;text-align:center;letter-spacing:0.25em" /></div>
+          <div class="field"><label>6-Digit OTP Code</label><input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" placeholder="Enter 6-digit code" enterkeyhint="done" required style="font-size:1.2rem;text-align:center;letter-spacing:0.25em" /></div>
           <button class="btn btn-primary btn-block" type="submit">✓ Verify &amp; Sign In</button>
         </form>
         <div style="display:flex;justify-content:space-between;margin-top:12px">
-          <button class="btn btn-ghost btn-sm" id="resendOtpBtn">Resend OTP</button>
-          <button class="btn btn-ghost btn-sm" data-authview="login">Back to Sign In</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="resendOtpBtn">Resend OTP</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-authview="login">Back to Sign In</button>
         </div>
       `, true);
       return;
@@ -164,24 +197,58 @@
     const isReg = view === 'register';
     openModal(isReg ? 'Create NexOra Account' : 'Sign In to NexOra', `
       ${note}
+      <div id="authAlert" class="inline-alert hidden" role="alert"></div>
       <div style="display:flex;gap:6px;margin-bottom:12px">
-        <button class="chip ${!isReg ? 'active' : ''}" data-authview="login" style="flex:1;text-align:center">Sign In</button>
-        <button class="chip ${isReg ? 'active' : ''}" data-authview="register" style="flex:1;text-align:center">Create Account</button>
+        <button type="button" class="chip ${!isReg ? 'active' : ''}" data-authview="login" style="flex:1;text-align:center">Sign In</button>
+        <button type="button" class="chip ${isReg ? 'active' : ''}" data-authview="register" style="flex:1;text-align:center">Create Account</button>
       </div>
       <button type="button" class="oauth-btn google" id="oauthGoogleBtn">
-        <span>G</span> Continue with Google ${caps.googleOAuth ? '' : '<small style="opacity:0.6">(Setup)</small>'}
+        <span>G</span> Continue with Google
       </button>
       <button type="button" class="oauth-btn facebook" id="oauthFacebookBtn">
-        <span>f</span> Continue with Facebook ${caps.facebookOAuth ? '' : '<small style="opacity:0.8">(Setup)</small>'}
+        <span>f</span> Continue with Facebook
       </button>
-      <div class="divider">or continue with email + mandatory OTP</div>
-      <form id="modalAuthForm" data-mode="${isReg ? 'register' : 'login'}">
-        ${isReg ? `<div class="field"><label>Full Name</label><input name="name" placeholder="Your full name" required /></div>` : ''}
-        <div class="field"><label>Email Address</label><input name="email" type="email" placeholder="you@example.com" required /></div>
-        ${isReg ? `<div class="field"><label>Mobile Number (for SMS OTP)</label><input name="phone" type="tel" placeholder="+91 98765 43210" /></div>` : ''}
-        <div class="field"><label>Password (min 8 characters)</label><input name="password" type="password" minlength="8" placeholder="••••••••" required /></div>
+      <div class="divider">or continue with email + otp</div>
+      <form id="modalAuthForm" data-mode="${isReg ? 'register' : 'login'}" novalidate>
+        ${isReg ? `<div class="field"><label>Full Name</label><input name="name" type="text" autocomplete="name" autocapitalize="words" autocorrect="on" spellcheck="true" enterkeyhint="next" placeholder="Your full name" required /></div>` : ''}
+        <div class="field">
+          <label>Email Address</label>
+          <input id="authEmailInput" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="name@gmail.com" required />
+          <div id="emailTypoHint" class="email-hint hidden"></div>
+        </div>
+        ${isReg ? `<div class="field"><label>Mobile Number (for SMS OTP)</label><input name="phone" type="tel" inputmode="tel" autocomplete="tel" enterkeyhint="next" placeholder="+91 98765 43210" /></div>` : ''}
+        <div class="field">
+          <label>Password (min 8 characters)</label>
+          <div class="pw-wrap">
+            <input id="authPwInput" name="password" type="password" autocomplete="${isReg ? 'new-password' : 'current-password'}" minlength="8" enterkeyhint="done" placeholder="Minimum 8 characters" required />
+            <button type="button" class="pw-toggle" id="togglePwBtn" aria-label="Show password">👁</button>
+          </div>
+        </div>
         <button class="btn btn-primary btn-block" type="submit">${isReg ? 'Create Account &amp; Send OTP →' : 'Sign In Securely'}</button>
+        ${Store.getMode() !== 'api' ? `<p class="muted" style="font-size:0.72rem;text-align:center;margin-top:9px">Offline Device Mode: accounts stay on this phone until your Cloud Server is connected.</p>` : ''}
       </form>
+    `, true);
+  }
+
+  let pendingGatewayCheckout = null;
+
+  function openGatewayRequiredModal({ title, quotedTotal, currency, paymentRef, kind, show, quantity }) {
+    const sym = currency === 'USD' ? '$' : '₹';
+    pendingGatewayCheckout = { kind, show, quantity, paymentRef };
+    openModal('No Money Charged — Gateway Setup Needed', `
+      <div class="inline-alert info" style="margin-bottom:12px">
+        <strong>Payment did NOT go through (₹0 charged).</strong><br/>
+        Real UPI (GPay / PhonePe / Paytm), Card, and NetBanking payments need your live <strong>Razorpay</strong> or <strong>Stripe</strong> merchant account connected to the cloud server so money reaches your bank account securely.
+      </div>
+      <div class="summary-box">
+        <div class="summary-row"><span>Item</span><strong>${esc(title)}</strong></div>
+        <div class="summary-row"><span>Method Entered</span><span>${esc(paymentRef || 'Checkout')}</span></div>
+        <div class="summary-row"><span>Quoted Price</span><span>${sym}${Number(quotedTotal).toFixed(2)}</span></div>
+        <div class="summary-row summary-total"><span>Actually Charged</span><span style="color:var(--green)">${sym}0.00</span></div>
+      </div>
+      <button type="button" class="btn btn-primary btn-block" id="modalCloseBtnAlt">OK, Got It</button>
+      <button type="button" class="btn btn-ghost btn-block" id="confirmTestPreviewBtn" style="margin-top:8px">Try UI Test Preview (${sym}0 Charged)</button>
+      <p class="muted" style="font-size:0.72rem;text-align:center;margin-top:8px">Test Preview only unlocks preview UI on this device—it is never a real payment.</p>
     `, true);
   }
 
@@ -205,6 +272,7 @@
     if (!it) return;
     const sym = it.currency === 'USD' ? '$' : '₹';
     const isFree = Number(it.total) <= 0;
+    const liveGateway = Store.hasLiveGateway();
     const methods = [
       { id: 'upi', label: '📱 UPI' },
       { id: 'card', label: '💳 Card' },
@@ -222,15 +290,15 @@
             <button type="button" class="chip" data-upipreset="Paytm">Paytm</button>
             <button type="button" class="chip" data-upipreset="BHIM">BHIM</button>
           </div>
-          <div class="field"><label>UPI ID (e.g. yourname@okaxis, 98765@ybl)</label><input name="upiId" placeholder="yourname@okaxis" required /></div>
+          <div class="field"><label>UPI ID (e.g. yourname@okaxis, 98765@ybl)</label><input name="upiId" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="yourname@okaxis" required /></div>
         `;
       } else if (activePayMethod === 'card') {
         fieldsHtml = `
-          <div class="field"><label>Cardholder Name</label><input name="holderName" placeholder="Name on card" required /></div>
-          <div class="field"><label>Card Number (Visa / Mastercard / RuPay)</label><input name="cardNumber" inputmode="numeric" maxlength="19" placeholder="4532 •••• •••• ••••" required /></div>
+          <div class="field"><label>Cardholder Name</label><input name="holderName" type="text" autocomplete="cc-name" autocapitalize="words" autocorrect="off" placeholder="Name on card" required /></div>
+          <div class="field"><label>Card Number (Visa / Mastercard / RuPay)</label><input name="cardNumber" type="text" inputmode="numeric" autocomplete="cc-number" maxlength="19" placeholder="4532 •••• •••• ••••" required /></div>
           <div class="form-grid" style="grid-template-columns:1fr 1fr">
-            <div class="field"><label>Expiry (MM/YY)</label><input name="expiry" maxlength="5" placeholder="08/29" required /></div>
-            <div class="field"><label>CVV</label><input name="cvv" inputmode="numeric" maxlength="4" placeholder="123" required /></div>
+            <div class="field"><label>Expiry (MM/YY)</label><input name="expiry" type="text" inputmode="numeric" autocomplete="cc-exp" maxlength="5" placeholder="08/29" required /></div>
+            <div class="field"><label>CVV</label><input name="cvv" type="password" inputmode="numeric" autocomplete="cc-csc" maxlength="4" placeholder="123" required /></div>
           </div>
           <p class="muted" style="font-size:0.72rem">Raw card numbers and CVV are never stored on NexOra servers.</p>
         `;
@@ -264,7 +332,7 @@
     }
 
     openModal(`Checkout — ${it.planName}`, `
-      ${it.sandboxMode ? `<div class="check-row" style="margin-top:0;background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.45)"><span style="color:#fcd34d">🧪 <strong>Sandbox / Test Checkout:</strong> No real money is charged until live Razorpay / Stripe keys are connected in server <code>.env</code>.</span></div>` : ''}
+      ${!isFree && !liveGateway ? `<div class="check-row" style="margin-top:0;background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.45)"><span style="color:#fcd34d">⚠️ <strong>Gateway Not Live Yet:</strong> No real UPI/Card money will be charged until Razorpay or Stripe is connected on your cloud server.</span></div>` : ''}
       <div class="summary-box">
         <div class="summary-row"><span>${esc(it.planName)} (Monthly)</span><span>${sym}${Number(it.subtotal).toFixed(2)}</span></div>
         ${it.discount > 0 ? `<div class="summary-row" style="color:var(--green)"><span>Coupon (${esc(it.couponApplied)})</span><span>-${sym}${Number(it.discount).toFixed(2)}</span></div>` : ''}
@@ -273,7 +341,7 @@
       </div>
 
       <div style="display:flex;gap:6px;margin-bottom:12px">
-        <input id="checkoutCoupon" value="${esc(it.couponApplied || '')}" placeholder="Promo code (NEXORA50)" style="flex:1;padding:8px 11px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.82rem" />
+        <input id="checkoutCoupon" value="${esc(it.couponApplied || '')}" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="Promo code (NEXORA50)" style="flex:1;padding:8px 11px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.82rem" />
         <button type="button" class="btn btn-ghost btn-sm" id="applyCouponBtn">Apply</button>
       </div>
 
@@ -286,7 +354,7 @@
           ${fieldsHtml}
         `}
         <button class="btn btn-primary btn-block" type="submit" style="margin-top:12px">
-          ${isFree ? 'Activate Free Plan' : `🔒 Pay ${sym}${Number(it.total).toFixed(2)} Securely`}
+          ${isFree ? 'Activate Free Plan' : (liveGateway ? `🔒 Pay ${sym}${Number(it.total).toFixed(2)} Securely` : `Continue (Live Gateway Not Connected)`)}
         </button>
       </form>
     `, true);
@@ -403,7 +471,7 @@
     $app.innerHTML = `
       <div class="feed-search">
         <span>🔍</span>
-        <input id="inlineSearchInput" type="search" value="${esc(searchQuery)}" placeholder="Search originals, sports, creators, Shorts…" aria-label="Search NexOra" />
+        <input id="inlineSearchInput" type="search" value="${esc(searchQuery)}" placeholder="Search originals, sports, creators, Shorts…" aria-label="Search NexOra" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" enterkeyhint="search" />
         ${searchQuery ? `<button class="btn btn-ghost btn-sm" id="clearSearchBtn">Clear</button>` : ''}
       </div>
 
@@ -522,7 +590,7 @@
           <div class="chat-head"><span>💬 Live Fan Chat</span><button class="btn btn-ghost btn-sm" id="cheerBtn">🔥 Cheer</button></div>
           <div class="chat-list">${s.sportsChat.map((m) => `<div class="chat-msg"><strong>${esc(m.author)}:</strong>${esc(m.text)}</div>`).join('')}</div>
           <form id="sportsChatForm" class="chat-form">
-            <input id="sportsChatInput" placeholder="Send live reaction…" required />
+            <input id="sportsChatInput" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" enterkeyhint="send" placeholder="Send live reaction…" required />
             <button class="btn btn-primary btn-sm" type="submit">Send</button>
           </form>
         </div>
@@ -584,7 +652,7 @@
         <div>
           <form id="postForm" class="panel">
             <h3>Share a Post ${s.user ? '' : '<span class="badge badge-gold">Sign In Required</span>'}</h3>
-            <div class="field"><textarea id="postCaption" rows="2" placeholder="Share behind-the-scenes, announcements, #NexOraOriginal…" required></textarea></div>
+            <div class="field"><textarea id="postCaption" rows="2" autocorrect="on" spellcheck="true" autocapitalize="sentences" placeholder="Share behind-the-scenes, announcements, #NexOraOriginal…" required></textarea></div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <input id="postFile" type="file" accept="image/*" style="font-size:0.78rem;max-width:200px" />
               <button class="btn btn-primary btn-sm" type="submit" style="margin-left:auto">Publish Post</button>
@@ -617,7 +685,7 @@
             <div class="chat-panel" style="max-height:340px">
               <div class="chat-head"><span>${esc(peerObj.name)} ✓</span><small class="muted">Online</small></div>
               <div class="chat-list">${msgs.map((m) => `<div class="chat-msg"><strong>${esc(m.author)}:</strong>${esc(m.text)}</div>`).join('')}</div>
-              <form id="dmForm" class="chat-form"><input id="dmInput" placeholder="Message ${esc(peerObj.name)}…" required /><button class="btn btn-primary btn-sm" type="submit">Send</button></form>
+              <form id="dmForm" class="chat-form"><input id="dmInput" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" enterkeyhint="send" placeholder="Message ${esc(peerObj.name)}…" required /><button class="btn btn-primary btn-sm" type="submit">Send</button></form>
             </div>
           </div>
         </aside>
@@ -633,16 +701,16 @@
         <button class="btn btn-ghost btn-sm" id="currencyToggleBtn">${esc(s.currency)}</button>
       </div>
       <div class="shows-grid">${cachedShows.map(showCardHtml).join('')}</div>
-      ${s.tickets.length ? `<div class="section-head"><h2>🎫 My Passes (${s.tickets.length})</h2></div><div class="shows-grid">${s.tickets.map((t) => `<div class="panel" style="text-align:center"><span class="badge badge-safe">Confirmed</span><h3>${esc(t.showTitle)}</h3><div class="qr-wrap">${t.qrSvg}</div><div style="font-weight:800">${esc(t.passCode)}</div></div>`).join('')}</div>` : ''}
+      ${s.tickets.length ? `<div class="section-head"><h2>🎫 My Passes (${s.tickets.length})</h2></div><div class="shows-grid">${s.tickets.map((t) => `<div class="panel" style="text-align:center"><span class="badge ${t.isTestPreview ? 'badge-warn' : 'badge-safe'}">${t.isTestPreview ? 'TEST PREVIEW (₹0)' : 'Confirmed'}</span><h3>${esc(t.showTitle)}</h3><div class="qr-wrap">${t.qrSvg}</div><div style="font-weight:800">${esc(t.passCode)}</div></div>`).join('')}</div>` : ''}
       <form id="createShowForm" class="panel" style="margin-top:20px">
         <h3>🎤 Organize a Live Show ${s.user ? '' : '<span class="badge badge-gold">Sign In Required</span>'}</h3>
         <div class="form-grid">
-          <div class="field"><label>Title</label><input name="title" required placeholder="Acoustic Night Live" /></div>
+          <div class="field"><label>Title</label><input name="title" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="words" required placeholder="Acoustic Night Live" /></div>
           <div class="field"><label>Category</label><select name="category"><option>Concert</option><option>Comedy</option><option>Watch Party</option><option>Sports</option><option>Workshop</option></select></div>
-          <div class="field"><label>Venue</label><input name="venue" required placeholder="Virtual Arena" /></div>
-          <div class="field"><label>Ticket Price (INR)</label><input name="priceInr" type="number" min="0" value="0" /></div>
+          <div class="field"><label>Venue</label><input name="venue" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="words" required placeholder="Virtual Arena" /></div>
+          <div class="field"><label>Ticket Price (INR)</label><input name="priceInr" type="number" inputmode="numeric" min="0" value="0" /></div>
         </div>
-        <div class="field"><label>Description</label><textarea name="description" rows="2"></textarea></div>
+        <div class="field"><label>Description</label><textarea name="description" rows="2" autocorrect="on" spellcheck="true" autocapitalize="sentences"></textarea></div>
         <button class="btn btn-primary btn-sm" type="submit">Publish Show</button>
       </form>
     `;
@@ -652,9 +720,15 @@
     const s = Store.getState();
     $app.innerHTML = `
       <div class="section-head">
-        <div><h2>🎬 NexStudio — Upload &amp; Go Live</h2><div class="sub">Upload videos, Shorts &amp; photos to cloud storage — verified accounts only</div></div>
+        <div><h2>🎬 NexStudio — Upload &amp; Go Live</h2><div class="sub">Upload videos, Shorts &amp; photos — verified accounts only</div></div>
         <button class="btn btn-ghost btn-sm" data-tab="earn">💰 Monetization →</button>
       </div>
+      ${Store.getMode() !== 'api' ? `
+        <div class="offline-banner">
+          <span>⚠️</span>
+          <div><strong>Local Device Mode:</strong> Cloud server is not linked yet, so uploads stay only on this phone. Uninstalling or reinstalling the app deletes local uploads until your live Cloud Server is connected (see <strong>You → Cloud Backend Server</strong>).</div>
+        </div>
+      ` : ''}
       ${!s.user ? `
         <div class="panel" style="text-align:center;padding:34px 18px;border-color:var(--mag)">
           <h3>🔒 Verified Account Required to Upload or Go Live</h3>
@@ -668,12 +742,12 @@
         <div class="social-layout">
           <form id="uploadForm" class="panel">
             <h3>Upload Original Media as <strong>${esc(s.user.name)}</strong></h3>
-            <div class="field"><label>Title</label><input name="title" required placeholder="e.g. Golden Hour Drone Flight" /></div>
+            <div class="field"><label>Title</label><input name="title" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" required placeholder="e.g. Golden Hour Drone Flight" /></div>
             <div class="form-grid">
               <div class="field"><label>Format</label><select name="type"><option value="video">Long-Form Video</option><option value="short">Vertical Short / Reel</option><option value="movie">OTT Short Film</option><option value="cartoon">Kids Animation</option></select></div>
               <div class="field"><label>Category</label><select name="categorySlug"><option value="creators">Creator Videos</option><option value="shorts">Shorts &amp; Reels</option><option value="movies">Movies</option><option value="kids">Kids</option><option value="documentaries">Documentaries</option></select></div>
             </div>
-            <div class="field"><label>Description &amp; Hashtags</label><textarea name="description" rows="2"></textarea></div>
+            <div class="field"><label>Description &amp; Hashtags</label><textarea name="description" rows="2" autocorrect="on" spellcheck="true" autocapitalize="sentences"></textarea></div>
             <div class="field"><label>Select Video / Image File</label><input id="studioFile" type="file" accept="video/*,image/*" /></div>
             <div class="check-row"><input id="kidsCheck" name="isKidsSafe" type="checkbox" /><label for="kidsCheck"><strong>Kids Safe (U-rated family content)</strong></label></div>
             <div class="check-row"><input id="nexguardCheck" name="nexguardDeclared" type="checkbox" required /><label for="nexguardCheck"><strong>NexGuard™ Declaration:</strong> 100% original or licensed work. Zero piracy.</label></div>
@@ -847,7 +921,7 @@
           <div class="panel">
             <h3>📂 Playlists (${s.playlists.length})</h3>
             <form id="playlistForm" style="display:flex;gap:8px;margin-bottom:10px">
-              <input name="title" placeholder="New playlist name…" required style="flex:1;padding:8px 11px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.84rem" />
+              <input name="title" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" enterkeyhint="done" placeholder="New playlist name…" required style="flex:1;padding:8px 11px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.84rem" />
               <button class="btn btn-ghost btn-sm" type="submit">Create</button>
             </form>
             ${s.playlists.map((pl) => `<div style="padding:7px 0;border-bottom:1px solid var(--border);font-size:0.84rem"><strong>${esc(pl.title)}</strong> <span class="muted">(${pl.itemIds.length} items)</span></div>`).join('')}
@@ -871,9 +945,9 @@
 
           <form id="ticketForm" class="panel">
             <h3>🎧 Support Ticket</h3>
-            <div class="field"><label>Subject</label><input name="subject" required /></div>
+            <div class="field"><label>Subject</label><input name="subject" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" required /></div>
             <div class="field"><label>Priority</label><select name="priority"><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></div>
-            <div class="field"><label>Message</label><textarea name="message" rows="2" required></textarea></div>
+            <div class="field"><label>Message</label><textarea name="message" rows="2" autocorrect="on" spellcheck="true" autocapitalize="sentences" required></textarea></div>
             <button class="btn btn-primary btn-sm" type="submit">Send Ticket</button>
           </form>
 
@@ -884,11 +958,12 @@
 
           <div class="panel">
             <h3>🔌 Cloud Backend Server</h3>
-            <p class="muted" style="font-size:0.76rem;margin-bottom:7px">Status: <strong>${Store.getMode() === 'api' ? 'Live Cloud API Connected' : 'Offline-Ready Local Mode'}</strong></p>
+            <p class="muted" style="font-size:0.76rem;margin-bottom:7px">Status: <strong>${Store.getMode() === 'api' ? '🟢 Live Cloud API Connected' : '🟡 Local Device Mode (data clears on uninstall)'}</strong></p>
             <div style="display:flex;gap:6px">
-              <input id="apiBaseInput" value="${esc(s.apiBase || '')}" placeholder="https://api.yourdomain.com" style="flex:1;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.78rem" />
+              <input id="apiBaseInput" type="url" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(s.apiBase || '')}" placeholder="https://api.yourdomain.com" style="flex:1;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.78rem" />
               <button class="btn btn-ghost btn-sm" id="saveApiBtn">Link</button>
             </div>
+            ${Store.getMode() !== 'api' ? `<p class="muted" style="font-size:0.71rem;margin-top:6px">Link your deployed Cloud Run / Render URL here to enable cloud uploads, real OTP/Google Sign-In, cross-device sync, and live payments.</p>` : ''}
           </div>
         </aside>
       </div>
@@ -913,12 +988,19 @@
     }
     const inlineInput = document.getElementById('inlineSearchInput');
     if (inlineInput) {
-      inlineInput.addEventListener('input', (e) => {
-        searchQuery = e.target.value;
-        const pos = e.target.selectionStart;
+      let composing = false;
+      const runInline = (inp) => {
+        searchQuery = inp.value;
+        const pos = inp.selectionStart;
         render();
         const next = document.getElementById('inlineSearchInput');
         if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+      };
+      inlineInput.addEventListener('compositionstart', () => { composing = true; });
+      inlineInput.addEventListener('compositionend', (e) => { composing = false; runInline(e.target); });
+      inlineInput.addEventListener('input', (e) => {
+        if (composing || e.isComposing) return;
+        runInline(e.target);
       });
     }
   }
@@ -955,7 +1037,7 @@
       <div class="panel" style="padding:12px;margin:0">
         <h3 style="font-size:0.9rem">Comments (${cmts.length})</h3>
         <form id="commentForm" data-cid="${esc(item.id)}" style="display:flex;gap:7px;margin-bottom:8px">
-          <input id="commentInput" placeholder="Add a comment…" required style="flex:1;padding:7px 11px;border-radius:999px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.82rem" />
+          <input id="commentInput" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" enterkeyhint="send" placeholder="Add a comment…" required style="flex:1;padding:7px 11px;border-radius:999px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-size:0.82rem" />
           <button class="btn btn-primary btn-sm" type="submit">Post</button>
         </form>
         <div style="display:flex;flex-direction:column;gap:6px">${cmts.map((c) => `<div class="chat-msg"><strong>${esc(c.author_name)}:</strong>${esc(c.body)}</div>`).join('') || '<p class="muted" style="font-size:0.8rem">No comments yet.</p>'}</div>
@@ -1080,9 +1162,24 @@
       if (!show) return;
       try {
         const res = await Store.bookShow(show, 1);
-        openModal('QR Event Pass Confirmed! 🎟️', `<div style="text-align:center"><div class="qr-wrap">${res.ticket.qrSvg}</div><h3>${esc(res.ticket.showTitle)}</h3><p style="font-weight:900;color:#ff9bc5;letter-spacing:0.08em">${esc(res.ticket.passCode)}</p><p class="muted" style="font-size:0.8rem">Invoice: ${esc(res.invoiceNumber)}</p></div>`, true);
+        openModal(res.isTestPreview ? 'Test Preview Pass (₹0 Charged)' : 'QR Event Pass Confirmed! 🎟️', `<div style="text-align:center"><div class="qr-wrap">${res.ticket.qrSvg}</div><h3>${esc(res.ticket.showTitle)}</h3><p style="font-weight:900;color:#ff9bc5;letter-spacing:0.08em">${esc(res.ticket.passCode)}</p><p class="muted" style="font-size:0.8rem">Ref: ${esc(res.invoiceNumber)}</p></div>`, true);
         render();
-      } catch (err) { toast(err.message); }
+      } catch (err) {
+        if (err.code === 'GATEWAY_NOT_CONNECTED') {
+          const cur = Store.getState().currency;
+          openGatewayRequiredModal({
+            title: `${show.title} (Ticket ×1)`,
+            quotedTotal: cur === 'USD' ? show.price_usd : show.price_inr,
+            currency: cur,
+            paymentRef: 'Event Ticket Checkout',
+            kind: 'show',
+            show,
+            quantity: 1,
+          });
+          return;
+        }
+        toast(err.message);
+      }
       return;
     }
 
@@ -1160,19 +1257,60 @@
     } else if (id === 'applyCouponBtn') {
       const code = document.getElementById('checkoutCoupon').value.trim();
       if (activeCheckout) openCheckoutModal(activeCheckout.planId || activeCheckout.reference_id, code);
+    } else if (id === 'togglePwBtn') {
+      const inp = document.getElementById('authPwInput');
+      if (inp) {
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        e.target.textContent = show ? '🙈' : '👁';
+        e.target.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      }
+    } else if (e.target.dataset?.useEmail) {
+      const inp = document.getElementById('authEmailInput');
+      if (inp) {
+        inp.value = e.target.dataset.useEmail;
+        const hint = document.getElementById('emailTypoHint');
+        if (hint) { hint.innerHTML = ''; hint.classList.add('hidden'); }
+        inp.focus();
+      }
     } else if (id === 'oauthGoogleBtn') {
-      toast(Store.getCapabilities().googleOAuth
+      showAuthAlert(Store.getCapabilities().googleOAuth
         ? 'Launching Google Sign-In…'
-        : 'Google OAuth needs GOOGLE_CLIENT_ID configured on the live backend server. Please create your account with Email + OTP verification below.');
+        : 'Google Sign-In needs your live cloud server (Firebase Auth) connected first. For now, tap "Create Account" with Email + OTP below.', true);
     } else if (id === 'oauthFacebookBtn') {
-      toast(Store.getCapabilities().facebookOAuth
+      showAuthAlert(Store.getCapabilities().facebookOAuth
         ? 'Launching Facebook Login…'
-        : 'Facebook Login needs FACEBOOK_APP_ID configured on the live backend server. Please create your account with Email + OTP verification below.');
+        : 'Facebook Login needs your live cloud server & Facebook App ID connected first. For now, tap "Create Account" with Email + OTP below.', true);
     } else if (id === 'resendOtpBtn') {
-      try { const r = await Store.resendOtp(pendingOtpEmail); pendingOtpHint = r.otpHint || ''; openAuthModal('otp'); toast('New OTP generated!'); } catch (err) { toast(err.message); }
+      try { const r = await Store.resendOtp(pendingOtpEmail); pendingOtpHint = r.otpHint || ''; openAuthModal('otp'); toast('New OTP generated!'); } catch (err) { showAuthAlert(err.message); }
+    } else if (id === 'modalCloseBtnAlt') {
+      pendingGatewayCheckout = null; closeModal();
+    } else if (id === 'confirmTestPreviewBtn' && pendingGatewayCheckout) {
+      try {
+        if (pendingGatewayCheckout.kind === 'show') {
+          const res = await Store.bookShow(pendingGatewayCheckout.show, pendingGatewayCheckout.quantity || 1, { allowTestPreview: true });
+          pendingGatewayCheckout = null;
+          openModal('Test Preview Pass (₹0 Charged)', `<div style="text-align:center"><div class="qr-wrap">${res.ticket.qrSvg}</div><h3>${esc(res.ticket.showTitle)}</h3><p style="font-weight:900;color:#fde68a;letter-spacing:0.08em">${esc(res.ticket.passCode)}</p><p class="muted" style="font-size:0.78rem">Test Preview only — no real money was charged.</p></div>`, true);
+          render();
+        } else if (activeCheckout) {
+          const res = await Store.confirmCheckout(activeCheckout, activePayMethod, pendingGatewayCheckout.paymentDetails || { upiId: 'preview@okaxis' }, { allowTestPreview: true });
+          pendingGatewayCheckout = null;
+          activeCheckout = null;
+          openModal('Test Preview Activated (₹0 Charged)', `
+            <div class="summary-box">
+              <div class="summary-row"><span>Plan</span><strong>${esc(res.subscription.planName)}</strong></div>
+              <div class="summary-row"><span>Mode</span><strong style="color:#fde68a">TEST PREVIEW</strong></div>
+              <div class="summary-row"><span>Ref</span><span>${esc(res.invoiceNumber)}</span></div>
+              <div class="summary-row summary-total"><span>Charged</span><span style="color:var(--green)">₹0.00</span></div>
+            </div>
+            <p class="muted" style="font-size:0.76rem">Preview only on this device. Connect live Razorpay / Stripe on your cloud server to accept real payments.</p>
+          `, true);
+          render();
+        }
+      } catch (err) { toast(err.message); }
     } else if (id === 'addStoryBtn') {
       if (!requireSignedIn('post a 24-hour Story')) return;
-      openModal('Add 24h Story', `<form id="storyForm"><div class="field"><label>Caption</label><input name="caption" placeholder="Quick update…" required /></div><div class="field"><label>Photo</label><input id="storyFile" type="file" accept="image/*" /></div><button class="btn btn-primary btn-block" type="submit">Share Story</button></form>`, true);
+      openModal('Add 24h Story', `<form id="storyForm"><div class="field"><label>Caption</label><input name="caption" type="text" autocomplete="on" autocorrect="on" spellcheck="true" autocapitalize="sentences" placeholder="Quick update…" required /></div><div class="field"><label>Photo</label><input id="storyFile" type="file" accept="image/*" /></div><button class="btn btn-primary btn-block" type="submit">Share Story</button></form>`, true);
     } else if (id === 'logoutBtn') {
       await Store.logout(); toast('Signed out.'); render();
     } else if (id === 'exportDataBtn') {
@@ -1217,19 +1355,60 @@
     }
   });
 
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'authEmailInput') {
+      const hint = document.getElementById('emailTypoHint');
+      if (!hint) return;
+      const fix = suggestEmailFix(e.target.value);
+      if (fix) {
+        hint.innerHTML = `Did you mean <button type="button" data-use-email="${esc(fix)}">${esc(fix)}</button>?`;
+        hint.classList.remove('hidden');
+      } else {
+        hint.innerHTML = '';
+        hint.classList.add('hidden');
+      }
+    }
+  });
+
+  // Smoothly scroll focused input above soft keyboard on mobile & Android WebView
+  document.addEventListener('focusin', (e) => {
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) {
+      setTimeout(() => {
+        try { e.target.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch { /* ignore */ }
+      }, 260);
+    }
+  });
+
   document.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     try {
       if (e.target.id === 'modalAuthForm') {
         const mode = e.target.dataset.mode;
+        const emailVal = String(fd.get('email') || '').trim();
+        const pwVal = String(fd.get('password') || '');
+        const fix = suggestEmailFix(emailVal);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+          showAuthAlert('Please enter a full email address (example: name@gmail.com).');
+          return;
+        }
+        if (fix && mode === 'register') {
+          showAuthAlert(`Check your email spelling — did you mean ${fix}? Tap the yellow suggestion under Email.`);
+          return;
+        }
+        if (pwVal.length < 8) {
+          showAuthAlert('Password must be at least 8 characters long.');
+          return;
+        }
         if (mode === 'register') {
-          const r = await Store.register({ name: fd.get('name'), email: fd.get('email'), phone: fd.get('phone'), password: fd.get('password') });
+          const nameVal = String(fd.get('name') || '').trim();
+          if (!nameVal) { showAuthAlert('Please enter your full name.'); return; }
+          const r = await Store.register({ name: nameVal, email: emailVal, phone: fd.get('phone'), password: pwVal });
           pendingOtpEmail = r.email; pendingOtpHint = r.otpHint || '';
           openAuthModal('otp');
           toast('OTP verification required before sign-in!');
         } else {
-          await Store.login({ email: fd.get('email'), password: fd.get('password') });
+          await Store.login({ email: emailVal, password: pwVal });
           closeModal(); toast('Welcome back!'); render();
         }
       } else if (e.target.id === 'otpForm') {
@@ -1237,18 +1416,33 @@
         pendingOtpHint = ''; authReturnNote = '';
         closeModal(); toast('✅ Account verified & signed in!'); render();
       } else if (e.target.id === 'checkoutConfirmForm') {
-        const res = await Store.confirmCheckout(activeCheckout, activePayMethod, Object.fromEntries(fd));
-        const sym = res.currency === 'USD' ? '$' : '₹';
-        openModal('Payment Confirmed 🎉', `
-          <div class="summary-box">
-            <div class="summary-row"><span>Plan</span><strong>${esc(res.subscription.planName)}</strong></div>
-            <div class="summary-row"><span>Invoice</span><span>${esc(res.invoiceNumber)}</span></div>
-            <div class="summary-row"><span>Payment Ref</span><span>${esc(res.paymentRef)}</span></div>
-            <div class="summary-row summary-total"><span>Paid</span><span>${sym}${Number(res.amountCharged).toFixed(2)}</span></div>
-          </div>
-          ${res.sandboxMode ? '<p class="muted" style="font-size:0.76rem">Processed in Sandbox / Test Mode (no real funds moved).</p>' : ''}
-        `, true);
-        activeCheckout = null; render();
+        const details = Object.fromEntries(fd);
+        try {
+          const res = await Store.confirmCheckout(activeCheckout, activePayMethod, details);
+          const sym = res.currency === 'USD' ? '$' : '₹';
+          openModal('Payment Confirmed 🎉', `
+            <div class="summary-box">
+              <div class="summary-row"><span>Plan</span><strong>${esc(res.subscription.planName)}</strong></div>
+              <div class="summary-row"><span>Invoice</span><span>${esc(res.invoiceNumber)}</span></div>
+              <div class="summary-row"><span>Payment Ref</span><span>${esc(res.paymentRef)}</span></div>
+              <div class="summary-row summary-total"><span>Paid</span><span>${sym}${Number(res.amountCharged).toFixed(2)}</span></div>
+            </div>
+          `, true);
+          activeCheckout = null; render();
+        } catch (err) {
+          if (err.code === 'GATEWAY_NOT_CONNECTED') {
+            openGatewayRequiredModal({
+              title: activeCheckout.planName,
+              quotedTotal: activeCheckout.total,
+              currency: activeCheckout.currency,
+              paymentRef: err.paymentRef,
+              kind: 'plan',
+            });
+            pendingGatewayCheckout.paymentDetails = details;
+            return;
+          }
+          throw err;
+        }
       } else if (e.target.id === 'uploadForm') {
         const file = document.getElementById('studioFile').files[0] || recordedBlob || null;
         const r = await Store.uploadMedia({ title: fd.get('title'), description: fd.get('description'), type: fd.get('type'), categorySlug: fd.get('categorySlug'), isKidsSafe: fd.get('isKidsSafe') === 'on', nexguardDeclared: fd.get('nexguardDeclared') === 'on', file });
@@ -1288,19 +1482,22 @@
       if (err.message === 'AUTH_REQUIRED') { requireSignedIn('perform this action'); return; }
       if (err.payload?.otpRequired) {
         pendingOtpEmail = err.payload.email; pendingOtpHint = err.payload.otpHint || '';
-        openAuthModal('otp'); toast(err.message); return;
+        openAuthModal('otp'); showAuthAlert(err.message); return;
       }
+      if (e.target.id === 'modalAuthForm' || e.target.id === 'otpForm') { showAuthAlert(err.message); return; }
       toast(err.message);
     }
   });
 
   document.getElementById('globalSearch').addEventListener('input', (e) => {
+    if (e.isComposing) return;
     searchQuery = e.target.value.trim();
     if (currentTab !== 'home' && currentTab !== 'ott') currentTab = 'home';
     render();
   });
 
   document.getElementById('mobileSearchInput').addEventListener('input', (e) => {
+    if (e.isComposing) return;
     searchQuery = e.target.value.trim();
     updateSearchSuggestions(searchQuery);
     if (currentTab !== 'home' && currentTab !== 'ott') currentTab = 'home';

@@ -29,15 +29,35 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(false);
         }
 
-        // Apply exact safe-area padding so Android 15 edge-to-edge NEVER overlaps clock/battery/nav bar
+        // Apply safe-area + IME padding so Android 15 edge-to-edge NEVER overlaps status bar OR hides inputs behind the keyboard
         View root = findViewById(android.R.id.content);
         if (root != null) {
             root.setBackgroundColor(obsidian);
+            final boolean[] lastKbOpen = { false };
+            final int[] lastKbPx = { -1 };
             ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
                 Insets bars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                 );
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottomPad = Math.max(bars.bottom, ime.bottom);
+                v.setPadding(bars.left, bars.top, bars.right, bottomPad);
+
+                boolean kbOpen = ime.bottom > bars.bottom;
+                float density = getResources().getDisplayMetrics().density;
+                int kbDp = Math.round(Math.max(0, ime.bottom - bars.bottom) / (density > 0 ? density : 1f));
+                if (kbOpen != lastKbOpen[0] || kbDp != lastKbPx[0]) {
+                    lastKbOpen[0] = kbOpen;
+                    lastKbPx[0] = kbDp;
+                    final String js = "document.documentElement.classList.toggle('kb-open'," + kbOpen + ");"
+                        + "document.documentElement.style.setProperty('--kb-height','" + kbDp + "px');"
+                        + (kbOpen ? "if(document.activeElement&&typeof document.activeElement.scrollIntoView==='function'){setTimeout(function(){try{document.activeElement.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}},60);}" : "");
+                    v.post(() -> {
+                        if (this.bridge != null && this.bridge.getWebView() != null) {
+                            this.bridge.getWebView().evaluateJavascript(js, null);
+                        }
+                    });
+                }
                 return WindowInsetsCompat.CONSUMED;
             });
             ViewCompat.requestApplyInsets(root);
@@ -49,7 +69,8 @@ public class MainActivity extends BridgeActivity {
         super.onStart();
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
-            this.bridge.getWebView().evaluateJavascript("window.NEXORA_IS_NATIVE = true;", null);
+            this.bridge.getWebView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+            this.bridge.getWebView().evaluateJavascript("window.NEXORA_IS_NATIVE = true;document.documentElement.classList.add('is-installed-app');", null);
         }
     }
 }

@@ -411,9 +411,13 @@
     };
   }
 
-  async function confirmCheckout(intent, paymentMethod, paymentDetails) {
+  function hasLiveGateway() {
+    return mode === 'api' && Boolean(capabilities.liveRazorpay || capabilities.liveStripe);
+  }
+
+  async function confirmCheckout(intent, paymentMethod, paymentDetails, options = {}) {
     if (!state.user) throw new Error('AUTH_REQUIRED');
-    if (mode === 'api') {
+    if (mode === 'api' && hasLiveGateway()) {
       const res = await apiFetch('/api/payments/checkout/confirm', {
         method: 'POST',
         body: JSON.stringify({ intentId: intent.intentId, paymentMethod, paymentDetails }),
@@ -426,7 +430,7 @@
       persist();
       return res;
     }
-    // Validate payment details strictly before confirming!
+    // Validate payment details strictly first!
     let ref = 'FREE';
     if (intent.total > 0) {
       if (paymentMethod === 'upi') {
@@ -447,34 +451,74 @@
         if (!paymentDetails.wallet) throw new Error('Select a wallet.');
         ref = `WALLET:${paymentDetails.wallet}`;
       } else {
-        ref = 'INTL:SANDBOX';
+        ref = 'INTL:PENDING';
+      }
+
+      // NEVER auto-purchase a paid plan when no live Razorpay/Stripe gateway is connected!
+      if (!hasLiveGateway() && !options.allowTestPreview) {
+        const err = new Error('Live payment gateway is not connected yet. No money was charged.');
+        err.code = 'GATEWAY_NOT_CONNECTED';
+        err.paymentRef = ref;
+        err.paymentMethod = paymentMethod;
+        err.paymentDetails = paymentDetails;
+        throw err;
       }
     }
-    const sub = { planId: intent.planId, planName: intent.planName, quality: intent.quality, expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() };
+
+    const isTestPreview = intent.total > 0 && !hasLiveGateway();
+    const sub = {
+      planId: intent.planId,
+      planName: intent.planName,
+      quality: intent.quality,
+      isTestPreview,
+      expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+    };
     state.subscription = sub;
-    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
+    const invoice = `${isTestPreview ? 'TEST' : 'INV'}-${Date.now().toString(36).toUpperCase()}`;
     state.transactions.unshift({
-      invoice, kind: 'Subscription', label: `${intent.planName} · ${ref}${intent.couponApplied ? ` (${intent.couponApplied})` : ''}`,
-      amount: intent.total, currency: intent.currency, date: new Date().toLocaleDateString(),
+      invoice,
+      kind: isTestPreview ? 'Test Preview' : 'Subscription',
+      label: isTestPreview
+        ? `${intent.planName} · TEST PREVIEW (₹0 Charged)`
+        : `${intent.planName} · ${ref}${intent.couponApplied ? ` (${intent.couponApplied})` : ''}`,
+      amount: isTestPreview ? 0 : intent.total,
+      currency: intent.currency,
+      date: new Date().toLocaleDateString(),
     });
     persist();
-    return { subscription: sub, amountCharged: intent.total, currency: intent.currency, tax: intent.tax, paymentRef: ref, invoiceNumber: invoice, sandboxMode: true };
+    return {
+      subscription: sub,
+      amountCharged: isTestPreview ? 0 : intent.total,
+      quotedTotal: intent.total,
+      currency: intent.currency,
+      tax: intent.tax,
+      paymentRef: isTestPreview ? `TEST:${ref}` : ref,
+      invoiceNumber: invoice,
+      sandboxMode: isTestPreview,
+      isTestPreview,
+    };
   }
 
-  async function bookShow(show, quantity = 1) {
+  async function bookShow(show, quantity = 1, options = {}) {
     if (!state.user) throw new Error('AUTH_REQUIRED');
-    if (mode === 'api') {
+    if (mode === 'api' && hasLiveGateway()) {
       return await apiFetch(`/api/shows/${show.id}/book`, { method: 'POST', body: JSON.stringify({ quantity, currency: state.currency }) });
     }
     const unit = state.currency === 'USD' ? Number(show.price_usd) : Number(show.price_inr);
     const amountPaid = Number((unit * quantity).toFixed(2));
-    const passCode = `NXR-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const ticket = { id: `tkt_${Date.now().toString(36)}`, showId: show.id, showTitle: show.title, venue: show.venue, scheduledAt: show.scheduled_at, passCode, quantity, amountPaid, currency: state.currency, qrSvg: window.generateNexOraQrSvg(passCode) };
+    if (amountPaid > 0 && !hasLiveGateway() && !options.allowTestPreview) {
+      const err = new Error('Live payment gateway is not connected yet. No money was charged for this ticket.');
+      err.code = 'GATEWAY_NOT_CONNECTED';
+      throw err;
+    }
+    const isTestPreview = amountPaid > 0 && !hasLiveGateway();
+    const passCode = `${isTestPreview ? 'TEST' : 'NXR'}-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const ticket = { id: `tkt_${Date.now().toString(36)}`, showId: show.id, showTitle: show.title, venue: show.venue, scheduledAt: show.scheduled_at, passCode, quantity, amountPaid: isTestPreview ? 0 : amountPaid, currency: state.currency, isTestPreview, qrSvg: window.generateNexOraQrSvg(passCode) };
     state.tickets.unshift(ticket);
-    const invoice = `INV-${Date.now().toString(36).toUpperCase()}`;
-    state.transactions.unshift({ invoice, kind: 'Event Ticket', label: `${show.title} (×${quantity})`, amount: amountPaid, currency: state.currency, date: new Date().toLocaleDateString() });
+    const invoice = `${isTestPreview ? 'TEST' : 'INV'}-${Date.now().toString(36).toUpperCase()}`;
+    state.transactions.unshift({ invoice, kind: isTestPreview ? 'Test Pass' : 'Event Ticket', label: `${show.title} (×${quantity})${isTestPreview ? ' · TEST PREVIEW (₹0)' : ''}`, amount: isTestPreview ? 0 : amountPaid, currency: state.currency, date: new Date().toLocaleDateString() });
     persist();
-    return { ticket, invoiceNumber: invoice };
+    return { ticket, invoiceNumber: invoice, isTestPreview };
   }
 
   async function applyMonetization({ kycName, kycPan, tier, payoutMethod, payoutDestination }) {
@@ -504,6 +548,7 @@
     getMode: () => mode,
     getApiBase: () => resolvedApi,
     getCapabilities: () => capabilities,
+    hasLiveGateway,
     persist,
     detectBackend,
     apiFetch,
